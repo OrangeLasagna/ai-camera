@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Alpha">
+<meta name="theme-color" content="#000000">
+<title>Alpha Camera</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Start screen -->
+  <section id="start" class="screen">
+    <div class="start-orb"><span>α</span></div>
+    <h1>Alpha Camera</h1>
+    <p>Alpha finds your best angle and the right filter, live.</p>
+    <button id="startBtn" class="btn primary big">Open camera</button>
+    <p id="startErr" class="err" hidden></p>
+  </section>
+
+  <!-- Camera -->
+  <section id="cam" class="screen" hidden>
+    <header class="topbar">
+      <button id="settingsBtn" class="icon" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+      <div id="status" class="status"></div>
+      <button id="gridBtn" class="icon" aria-label="Grid"><svg viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg></button>
+      <button id="flipBtn" class="icon" aria-label="Switch camera"><svg viewBox="0 0 24 24"><path d="M20 7h-3.2l-1.6-2H8.8L7.2 7H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1Z"/><path d="M9 13.5a3 3 0 0 0 5.2 1.6M15 12.5a3 3 0 0 0-5.2-1.6M14.5 15.5v-1.6h1.6M9.5 9.5v1.6H7.9"/></svg></button>
+    </header>
+
+    <div id="vf" class="vf">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="view"></canvas>
+      <canvas id="ov"></canvas>
+      <div id="flash" class="flash"></div>
+      <div id="toast" class="toast" hidden><div class="ava sm"><span>α</span></div><div><b>Alpha</b><p id="toastText"></p></div><button id="toastUndo" class="chip ghost" hidden>Undo</button></div>
+      <div id="card" class="card" hidden></div>
+      <div id="zoom" class="zoom"></div>
+      <div id="loading" class="loading" hidden><span class="spin"></span><span id="loadingText">Loading Alpha</span></div>
+    </div>
+
+    <div class="under">
+      <button id="switchPlan" class="pill" hidden><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M4 10h16"/></svg>Switch composition<svg viewBox="0 0 24 24" class="chev"><path d="m7 10 5 5 5-5"/></svg></button>
+      <button id="filterBtn" class="pill"><span id="filterSw" class="sw"></span><span id="filterName">Natural</span></button>
+    </div>
+
+    <div id="strip" class="strip" hidden>
+      <div id="fam" class="fam"></div>
+      <div id="chips" class="chips"></div>
+      <label class="amt"><span>Strength</span><input id="amt" type="range" min="0" max="100" value="100"><output id="amtOut">100</output></label>
+    </div>
+
+    <footer class="controls">
+      <button id="galleryBtn" class="thumb" aria-label="Gallery"><img id="lastThumb" alt=""></button>
+      <button id="shutter" class="shutter" aria-label="Take photo"><span></span></button>
+      <button id="alphaBtn" class="alpha" aria-label="Alpha coach"><div class="ava"><span>α</span></div><small id="alphaLbl">Coach</small></button>
+    </footer>
+  </section>
+
+  <!-- Options sheet -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-head"><div class="ava sm"><span>α</span></div><div><b id="sheetTitle">Alpha's 3 ways to shoot</b><p id="sheetSub">Try each one, then shoot a few to find your favourite.</p></div><button id="sheetClose" class="icon" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button></div>
+    <div id="opts" class="opts"></div>
+    <p id="sheetNote" class="note" hidden></p>
+  </div>
+
+  <!-- Result -->
+  <section id="result" class="screen" hidden>
+    <header class="topbar"><button id="resBack" class="icon" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button><div class="status">Alpha's edit</div><button id="resCompare" class="chip ghost">Hold to compare</button></header>
+    <div class="res-wrap"><canvas id="resView"></canvas></div>
+    <p id="resWhy" class="res-why" hidden></p>
+    <div id="resStrip" class="strip in-res"><div id="resChips" class="chips"></div>
+      <label class="amt"><span>Strength</span><input id="resAmt" type="range" min="0" max="100" value="100"><output id="resAmtOut">100</output></label></div>
+    <footer class="res-actions">
+      <button id="resRetake" class="btn">Retake</button>
+      <button id="resSave" class="btn primary">Save to Photos</button>
+    </footer>
+  </section>
+
+  <!-- Gallery -->
+  <section id="gallery" class="screen" hidden>
+    <header class="topbar"><button id="galBack" class="icon" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button><div class="status">Recent shots</div><span class="icon"></span></header>
+    <div id="galGrid" class="gal-grid"></div>
+    <p id="galEmpty" class="empty" hidden>No photos yet. Shots you take with Alpha appear here.</p>
+    <div id="galView" class="gal-view" hidden><img id="galImg" alt=""><footer class="res-actions"><button id="galDel" class="btn">Delete</button><button id="galShare" class="btn primary">Save / Share</button></footer></div>
+  </section>
+
+  <!-- Settings -->
+  <div id="settings" class="sheet tall" hidden>
+    <div class="sheet-head"><div class="ava sm"><span>α</span></div><div><b>Settings</b><p>Everything is stored only on this iPhone.</p></div><button id="setClose" class="icon" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="set-body">
+      <label class="field"><span>Claude API key</span>
+        <input id="setKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-...">
+      </label>
+      <div class="row"><button id="setTest" class="btn sm">Test key</button><span id="setTestOut" class="muted"></span></div>
+      <label class="field"><span>Model</span>
+        <select id="setModel"><option value="claude-sonnet-5-5">Sonnet 5.5 · best picks (~US$0.012 per analysis)</option><option value="claude-haiku-5-5">Haiku 5.5 · fastest (~US$0.0006 per analysis)</option></select>
+      </label>
+      <label class="field"><span>Monthly spend cap (US$)</span><input id="setCap" type="number" min="0" step="0.5" inputmode="decimal"></label>
+      <div class="spend"><div><b id="spendUsd">$0.00</b><span>this month</span></div><div><b id="spendCalls">0</b><span>analyses</span></div><div class="bar"><i id="spendBar"></i></div></div>
+      <label class="field"><span>Photo resolution</span>
+        <select id="setRes"><option value="max">Max (up to 4032 × 3024)</option><option value="std">Standard (1920 × 1440, smoother)</option></select>
+      </label>
+      <label class="field"><span>Camera orientation fix</span>
+        <select id="setOrient"><option value="auto">Auto</option><option value="right">Rotate right</option><option value="left">Rotate left</option><option value="off">Off</option></select>
+      </label>
+      <label class="toggle"><input id="setWm" type="checkbox"><span>"Shot on Alpha" watermark</span></label>
+      <p id="camInfo" class="muted small"></p>
+    </div>
+  </div>
+
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
