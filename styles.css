@@ -153,3 +153,13 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .gal-view { position: absolute; inset: 0; top: calc(52px + var(--safe-t)); display: flex; flex-direction: column; background: #000; padding-bottom: var(--safe-b); }
 .gal-view img { flex: 1; min-height: 0; object-fit: contain; width: 100%; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* result tools: ask alpha + framing chips */
+.res-tools { display: flex; gap: 8px; align-items: center; padding: 10px 12px 0; overflow-x: auto; scrollbar-width: none; flex: none; }
+.res-tools::-webkit-scrollbar { display: none; }
+.pill.ask { flex: none; background: #12303d; color: #c9f6ff; padding-left: 6px; }
+.pill.ask[disabled] { opacity: .7; }
+.ava.xs { width: 24px; height: 24px; font-size: 13px; }
+.frames { display: flex; gap: 6px; }
+.frames button { flex: none; height: 36px; padding: 0 12px; border-radius: 18px; background: #1c1b1f; font-size: 13px; font-weight: 600; color: #ddd; white-space: nowrap; border: 1px solid transparent; }
+.frames button.on { border-color: var(--amber); color: #fff; }

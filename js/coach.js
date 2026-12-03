@@ -16,7 +16,9 @@ export const settings = {
   get cap() { return LS('alpha.cap', 5); }, set cap(v) { SS('alpha.cap', Math.max(0, +v || 0)); },
   get watermark() { return LS('alpha.wm', true); }, set watermark(v) { SS('alpha.wm', !!v); },
   get grid() { return LS('alpha.grid', false); }, set grid(v) { SS('alpha.grid', !!v); },
-  get res() { return LS('alpha.res', 'max'); }, set res(v) { SS('alpha.res', v); },
+  get res() { return LS('alpha.res2', 'smooth'); }, set res(v) { SS('alpha.res2', v); },
+  get shutter() { return LS('alpha.shutter', 'iphone'); }, set shutter(v) { SS('alpha.shutter', v); },
+  get keepOriginal() { return LS('alpha.keepOrig', true); }, set keepOriginal(v) { SS('alpha.keepOrig', !!v); },
   get orient() { return LS('alpha.orient', 'auto'); }, set orient(v) { SS('alpha.orient', v); },
 };
 
@@ -108,7 +110,10 @@ const TOOL = {
   },
 };
 
-export async function planWithClaude(jpegBase64, context, signal) {
+const PHOTO_MODE = `
+IMPORTANT: this photo has already been taken, so the user can no longer move. Every option is a crop of this photo: keep every box inside 0 to 1 and at least a third of the frame wide; use distance action "ok"; make camera_height "eye", tilt "level" and tip an empty string. Boxes keep the photo's own aspect ratio (equal w and h fractions). Include the full photo as an option only if it is genuinely the best framing.`;
+
+export async function planWithClaude(jpegBase64, context, signal, mode = 'live') {
   const model = settings.model;
   const catalogue = FILTERS.filter((f) => f.id !== 'original').map((f) => `- ${f.id} (${f.name}): ${f.look}`).join('\n');
   const text = `On-device detections for this frame (boxes normalised, may be imperfect):\n${JSON.stringify(context)}\n\nFilter catalogue:\n${catalogue}\n\nCall shot_plan with your plan.`;
@@ -124,7 +129,7 @@ export async function planWithClaude(jpegBase64, context, signal) {
     body: JSON.stringify({
       model,
       max_tokens: 1400,
-      system: SYSTEM,
+      system: mode === 'photo' ? SYSTEM + PHOTO_MODE : SYSTEM,
       tools: [TOOL],
       tool_choice: { type: 'tool', name: 'shot_plan' },
       messages: [{

@@ -41,6 +41,7 @@ export class Vision {
 
   async init(onProgress) {
     const fs = await FilesetResolver.forVisionTasks(new URL('../vendor/mediapipe/wasm', import.meta.url).href);
+    this.fs = fs;
     onProgress && onProgress('Loading body tracking');
     const mk = async (Cls, opts) => {
       try { return await Cls.createFromOptions(fs, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'GPU' } }); }
@@ -162,6 +163,33 @@ export class Vision {
       luma: sl / n, contrast: pct(0.95) - pct(0.05), warmth: sw / n, sat: ss / n, green: sg / n,
       skyTop, edges: edgeSum / n,
     };
+  }
+
+  // Analyse a still photo (canvas) without disturbing the live state. Returns a Vision-like snapshot.
+  async analyse(canvas) {
+    const v = Object.create(Vision.prototype);
+    Object.assign(v, {
+      cv: canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), sm: this.sm, smx: this.smx,
+      pose: this.pose, obj: this.obj, ready: this.ready, n: 0, person: null, people: 0, objects: [],
+      stats: null, edges: [], fovScale: 1, lastTs: this.lastTs,
+    });
+    if (this.ready && this.fs) {
+      // stills need IMAGE-mode models: the VIDEO-mode tracker gets confused by a sudden new picture
+      try {
+        if (!this.poseImg) {
+          const opts = { baseOptions: { modelAssetPath: POSE_URL }, runningMode: 'IMAGE', numPoses: 3, minPoseDetectionConfidence: 0.4 };
+          try { this.poseImg = await PoseLandmarker.createFromOptions(this.fs, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'GPU' } }); }
+          catch { this.poseImg = await PoseLandmarker.createFromOptions(this.fs, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'CPU' } }); }
+        }
+        v.person = v.readPose(this.poseImg.detect(canvas));
+      } catch (e) { console.warn('photo pose failed', e); }
+      if (this.obj) {
+        try { this.lastTs += 5; v.objects = v.readObjects(this.obj.detectForVideo(canvas, this.lastTs)); } catch (e) { console.warn('photo objects failed', e); }
+      }
+    }
+    v.readStats();
+    v._cat = v.rawCategory();
+    return v;
   }
 
   // Stable scene category: a new category must persist ~0.7 s (10 frames) before it replaces the old one.

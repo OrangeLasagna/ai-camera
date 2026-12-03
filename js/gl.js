@@ -110,7 +110,12 @@ export class Renderer {
     const gl = this.gl, u = this.u;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, source);
+    // static sources (photos) are uploaded once; video and work canvases every draw
+    if (!(source._static && source === this._src)) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, source);
+      this._src = source;
+      if (source._static && gl.getError() === gl.OUT_OF_MEMORY) { this._src = null; throw new Error('texture too large'); }
+    }
     gl.uniformMatrix3fv(u.uXf, false, xfMatrix(geom));
     const ow = this.canvas.width, oh = this.canvas.height;
     gl.uniform2f(u.uAspect, ow / Math.max(ow, oh), oh / Math.max(ow, oh));
@@ -128,6 +133,13 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
+
+Renderer.prototype.release = function () {
+  const gl = this.gl;
+  gl.bindTexture(gl.TEXTURE_2D, this.tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(3));
+  this._src = null;
+};
 
 function transpose3(m) { return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]; }
 

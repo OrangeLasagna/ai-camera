@@ -17,7 +17,12 @@ An AI camera web app for iPhone. **Alpha** coaches you to the best distance and 
 2. Tap **Start composing**. Alpha sends one frame to Claude, which plans 2–4 framings and a filter.
 3. Pick a framing. Keep the phone still and turn your wrist until the **crosshair sits in the ring**. Alpha zooms by itself.
 4. When the border glows, the filter is applied and Alpha explains its choice. Tap the shutter.
-5. Adjust the filter or its strength if you like, then tap **Save to Photos** and choose **Save Image**.
+5. **iPhone's own camera opens.** Take the photo there and tap **Use Photo**. Alpha finds your subject again in that full-quality photo and applies the framing and filter.
+6. Switch framing or filter if you like, then tap **Save to Photos** and choose **Save Images**. The edited photo and the unedited original are both saved.
+
+**Edit from Photos:** tap the photo icon at the top to pick any photo from your library. Alpha suggests crops and a filter, with reasons.
+
+**Instant shutter:** if you'd rather skip the iPhone camera screen, go to Settings → Shutter → Instant. It's faster, but the photo comes from the lower-quality live preview.
 
 ## What runs where
 
@@ -32,7 +37,8 @@ An AI camera web app for iPhone. **Alpha** coaches you to the best distance and 
 
 ## Known iPhone limits (web apps)
 
-- Photos come from the live video stream: up to 4032×3024 if iOS allows it, otherwise 1920×1440. ProRAW, 48 MP and the Camera Control button aren't available to web apps.
+- With the default iPhone-camera shutter, photos get iOS's own photo processing at full resolution. The live coaching preview runs at 1280×960 to stay smooth. ProRAW, 48 MP and the Camera Control button aren't available to web apps.
+- The rings disappear while iPhone's camera screen is open, so hold your position and shoot straight away.
 - Zoom from 1× to 3× is a digital crop. 0.5× switches to the ultra-wide lens when Safari exposes it.
 - If the camera appears **sideways** (an iOS 26 Home Screen bug), go to Settings → Camera orientation fix and choose Rotate right or Rotate left.
 - If the camera goes black after switching apps, close Alpha fully and reopen it.
