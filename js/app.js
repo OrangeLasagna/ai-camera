@@ -334,8 +334,10 @@ function drawOverlay(t) {
         x.lineTo(rx + Math.cos(ang - 2.6) * 12 * dpr + Math.cos(ang) * 34 * dpr, ry + Math.sin(ang - 2.6) * 12 * dpr + Math.sin(ang) * 34 * dpr);
         x.fill();
       }
-      x.strokeStyle = S.locked ? '#9dffcf' : '#fff'; x.lineWidth = 2.5 * dpr;
-      const s = 11 * dpr;
+      x.strokeStyle = S.locked ? '#9dffcf' : 'rgba(255,255,255,.9)'; x.lineWidth = 2 * dpr;
+      x.beginPath(); x.arc(cx, cy, 15 * dpr, 0, 7); x.stroke();
+      x.lineWidth = 2.5 * dpr;
+      const s = 9 * dpr;
       x.beginPath(); x.moveTo(cx - s, cy); x.lineTo(cx + s, cy); x.moveTo(cx, cy - s); x.lineTo(cx, cy + s); x.stroke();
       const hint = tiltHint();
       if (hint) pill(x, W / 2, H - 70 * dpr, hint, dpr, 'rgba(0,0,0,.6)', '#fff');
@@ -391,6 +393,7 @@ $('alphaBtn').addEventListener('click', async () => {
 function startCoach() {
   if (S.lens === 'ultra') { S.deviceId = null; S.lens = 'wide'; S.fovScale = 1; startCamera().catch(() => {}); }
   S.mode = 'distance';
+  S.autoStarted = false; S.holdSince = 0; S.distHist = [];
   S.viewT = { cx: 0.5, cy: 0.5, k: 1 };
   $('alphaBtn').classList.add('on'); $('alphaLbl').textContent = 'Exit';
   $('strip').hidden = true;
@@ -434,6 +437,26 @@ function tickDistance(t) {
     const d = p.dist;
     E.M.hidden = false;
     E.Mk.style.left = `${clamp((d - 0.8) / 4.2, 0, 1) * 100}%`;
+    // movement over the last ~1 s: distance or position still changing = "adjusting"
+    const h = (S.distHist = (S.distHist || []).filter((q) => t - q.t < 1100));
+    h.push({ t, d, cx: p.cx });
+    const moving = h.length > 2 && (Math.abs(h[0].d - d) > 0.18 || Math.abs(h[0].cx - p.cx) > 0.05);
+    const good = (p.feet || d >= 1.6) && d <= 5;
+    if (good && !moving) {
+      S.holdSince = S.holdSince || t;
+      E.T.textContent = 'Distance good, hold still';
+      E.Sub.textContent = `About ${d.toFixed(1)} m. Starting the analysis in a moment…`;
+      tag('ok', '✓ Good distance'); E.Skip.hidden = true;
+      if (!S.autoStarted && t - S.holdSince > 1500) { S.autoStarted = true; startScan(); }
+      return;
+    }
+    S.holdSince = 0;
+    if (moving) {
+      E.T.textContent = good ? 'Nearly there' : d < 1.6 ? 'Step back a little more' : 'Come a little closer';
+      E.Sub.textContent = `About ${d.toFixed(1)} m. Keep going, I’m watching the distance.`;
+      tag('info', '↔ Adjusting'); E.Skip.hidden = good;
+      return;
+    }
     if (!p.feet && d < 1.6) {
       E.T.textContent = 'Step back a little';
       E.Sub.textContent = `About ${(2.0 - d).toFixed(1)} m. Leaving room around them gives me more ways to frame.`;
@@ -580,8 +603,12 @@ function tickGuide(t) {
   T = g.target;
   if (g.phase === 'show') {
     S.viewT = { cx: 0.5, cy: 0.5, k: 1 };
-    if (t - g.start > 1100) { g.phase = 'aim'; markZoom(); }
+    if (t - g.start > 1100) { g.phase = 'aim'; g.aimStart = t; markZoom(); }
     return;
+  }
+  if (!S.locked && !g.hint2 && t - g.aimStart > 5000) {
+    g.hint2 = true;
+    toast('Now move the phone slowly so the two rings meet.');
   }
   const k = T.k;
   const maxA = 0.3 * (1 - k);

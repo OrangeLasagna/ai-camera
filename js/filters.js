@@ -37,6 +37,13 @@ export const FILTERS = [
       glow: 0.28, glowTh: 0.6, hal: 0.5, grain: 0.03, chroma: 0.04, vig: 0.15 }),
   },
   {
+    id: 'phone_2013', name: 'Phone 2013', family: 'ccd', swatch: ['#7d8f86', '#e9e2d2'],
+    look: 'early-2010s smartphone: soft light, faint colour grain, slightly washed greenish tones; quiet and nostalgic, made for moody window-light portraits and cafés',
+    params: P({ exp: 0.04, con: 0.9, sat: 0.9, temp: 0.08, tint: -0.06, fade: 0.07, hi: 0.25, sh: -0.02,
+      glow: 0.2, glowTh: 0.65, grain: 0.03, chroma: 0.05, vig: 0.12, split: 0.6,
+      shCol: [0, 0.015, 0.01], hiCol: [0.025, 0.02, 0], mix: [0.97, 0.03, 0, 0.02, 0.96, 0.02, 0, 0.04, 0.96] }),
+  },
+  {
     id: 'film_portrait', name: 'Portrait 400', family: 'film', swatch: ['#e3b48f', '#f4e7d6'],
     look: 'portrait colour negative film: creamy skin tones, soft contrast, warm highlights, fine grain',
     params: P({ exp: 0.05, con: 0.95, sat: 0.88, vib: 0.15, temp: 0.15, tint: 0.05, fade: 0.05, hi: 0.25, sh: 0.15,
@@ -118,10 +125,11 @@ export function pickFilter(category, s) {
     if (category === 'food') { id = 'clean_cafe'; why = `Warm, cosy tones keep ${what} appetising in ${light}.`; }
     else { id = 'film_tungsten'; why = `Cinematic teal tones and glowing lights suit ${what} in ${light}.`; }
   } else if (category === 'portrait' || category === 'pet') {
-    if (warm && s.luma > 0.45) { id = 'film_portrait'; why = `Creamy skin tones and soft contrast flatter ${what} in ${light}.`; }
+    if (s.luma < 0.38) { id = 'phone_2013'; why = `Soft light and faint colour grain give ${what} a quiet, old-phone feel.`; }
+    else if (warm && s.luma > 0.45) { id = 'film_portrait'; why = `Creamy skin tones and soft contrast flatter ${what} in ${light}.`; }
     else if (green) { id = 'film_fresh'; why = `Pastel greens and soft shadows give ${what} an airy film feel.`; }
-    else if (bright) { id = 'clean_haze'; why = `A clean, airy look keeps ${what} fresh in ${light}.`; }
-    else { id = 'ccd_glow'; why = `Soft glow and cool retro tones flatter ${what} in ${light}.`; }
+    else if (s.luma > 0.7) { id = 'clean_haze'; why = `A clean, airy look keeps ${what} fresh in ${light}.`; }
+    else { id = 'ccd_glow'; why = `A soft glow for ${what}, keeping detail with a retro digicam feel.`; }
   } else if (category === 'food') {
     if (bright) { id = 'film_gold'; why = `Golden film colour makes ${what} look sunny and rich.`; }
     else { id = 'clean_cafe'; why = `Warmth and lifted shadows make ${what} look inviting.`; }

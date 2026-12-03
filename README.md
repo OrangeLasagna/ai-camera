@@ -42,7 +42,7 @@ An AI camera web app for iPhone. **Alpha** coaches you to the best distance and 
 - `index.html`, `styles.css`: UI
 - `js/app.js`: camera, render loop, coach flow, capture, gallery, settings
 - `js/gl.js`: one-pass WebGL renderer (orientation fix, crop/zoom, filter)
-- `js/filters.js`: 12 filters in 4 families (CCD, Film, Street, Clean) and the on-device filter picker
+- `js/filters.js`: 13 filters in 4 families (CCD, Film, Street, Clean) and the on-device filter picker
 - `js/vision.js`: MediaPipe pose and object detection, distance estimate, scene statistics
 - `js/coach.js`: Claude planning with tool use, spend guard, on-device fallback planner
 - `sw.js`, `manifest.webmanifest`: offline cache and Home Screen install

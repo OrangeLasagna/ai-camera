@@ -1,5 +1,5 @@
 // Offline cache: app shell, vendored MediaPipe and the two models.
-const VERSION = 'alpha-v1';
+const VERSION = 'alpha-v2';
 const SHELL = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/gl.js', './js/filters.js', './js/vision.js', './js/coach.js', './js/gallery.js',

@@ -42,11 +42,13 @@ export function canSpend() {
 // ---------- Claude ----------
 const SYSTEM = `You are Alpha, an expert photographer standing next to the user, inside their iPhone camera app.
 You see one live frame from the main camera (24mm-equivalent, portrait 3:4). Plan how to shoot this scene.
-Return 2 to 4 genuinely different compositions that the user can reach from roughly where they stand by turning the phone, changing camera height and zooming (digital zoom 1x to 3x).
+Return 1 to 4 genuinely different compositions (only as many as are truly good; two strong options beat four weak ones) that the user can reach from roughly where they stand by turning the phone, changing camera height and zooming (digital zoom 1x to 3x).
 Each composition box is in normalised image coordinates (0 to 1, origin top-left) and outlines exactly what the final photo should contain. The image itself is 3:4, so a box with equal w and h fractions is already a 3:4 photo; the app expands each box to that shape around its centre, so keep w and h roughly equal. Boxes may extend slightly beyond the frame (down to -0.15 or up to 1.15) when the user should turn the phone toward that side.
-Composition rules: rule of thirds with lead room in the direction the subject faces or moves; comfortable headroom; never crop at joints (ankles, knees, wrists, elbows); keep full-body shots with feet in frame; keep horizons level and on a third; use leading lines, symmetry and frames-within-frames that exist in the scene; avoid poles or signs growing out of heads; give food a hero angle (45 degrees for drinks and tall dishes, overhead for flat plates); for landscapes give the sky or foreground the larger share depending on which is more interesting.
+Composition rules: rule of thirds with lead room in the direction the subject faces or moves; comfortable headroom; never crop at joints (ankles, knees, wrists, elbows); keep full-body shots with feet in frame; for people prefer the classic portrait cuts: full body, 9/10 body (cut at mid-calf, which lengthens the legs), 7/10 body (cut at mid-thigh, outfit plus face) and half body (cut at the waist, intimate); a seated person by a window suits 9/10 at about 1.8x on a third or half body at about 2.4x centred; keep horizons level and on a third; use leading lines, symmetry and frames-within-frames that exist in the scene; avoid poles or signs growing out of heads; give food a hero angle (45 degrees for drinks and tall dishes, overhead for flat plates); for landscapes give the sky or foreground the larger share depending on which is more interesting.
 Pick exactly one filter id from the catalogue that best suits subject, light and mood.
-All text fields: plain friendly English, short (under 20 words), specific to what you see. The filter "why" names the subject and what the filter does for it, e.g. "Soft glow for the long-haired woman in the beige fluffy coat, keeping detail with a retro digicam feel."`;
+All text fields: plain friendly English, short (under 20 words), specific to what you see. The filter "why" names the subject and what the filter does for it, e.g. "Soft glow for the long-haired woman in the beige fluffy coat, keeping detail with a retro digicam feel.", "Soft light and faint colour grain for the short-haired woman thinking by the window, for an old-phone feel.", "Soft glow for the girl in glasses, keeping detail with a retro digital texture."
+Filter taste: CCD Glow is the go-to for most daytime portraits, including bright outdoor ones; Phone 2013 suits quiet, moody window light; Portrait 400 suits warm, golden light on skin; Cine 800T suits night and neon.
+Composition titles use the cut and the rule, e.g. "7/10 body, right third", "Half body, centred", "9/10 body, left third".`;
 
 const filterIds = FILTERS.filter((f) => f.id !== 'original').map((f) => f.id);
 
@@ -75,12 +77,12 @@ const TOOL = {
         required: ['action', 'meters', 'tip'],
       },
       options: {
-        type: 'array', minItems: 2, maxItems: 4,
+        type: 'array', minItems: 1, maxItems: 4,
         items: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: 'e.g. "Right-third, ¾ body"' },
-            shot: { type: 'string', enum: ['full_body', 'three_quarter', 'half_body', 'close_up', 'wide', 'overhead', 'detail'] },
+            title: { type: 'string', description: 'e.g. "7/10 body, right third"' },
+            shot: { type: 'string', enum: ['full_body', 'nine_tenths', 'seven_tenths', 'half_body', 'close_up', 'wide', 'overhead', 'detail'] },
             rule: { type: 'string', enum: ['thirds_left', 'thirds_right', 'center', 'golden', 'symmetry', 'leading_lines', 'low_horizon', 'high_horizon', 'frame_within_frame'] },
             box: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } }, required: ['x', 'y', 'w', 'h'] },
             camera_height: { type: 'string', enum: ['eye', 'chest', 'waist', 'low', 'high', 'overhead'] },
@@ -211,18 +213,22 @@ export function planOnDevice(vis) {
     const b = p.box;
     const side = p.facing === 'right' ? 'left' : p.facing === 'left' ? 'right' : (p.cx < 0.5 ? 'left' : 'right');
     const thirdX = side === 'left' ? 1 / 3 : 2 / 3;
-    // full body (or as much as is visible) on a third with headroom
-    let k = clamp(b.h / 0.78, 0.45, 1);
-    box(p.cx + (0.5 - thirdX) * k, b.y - 0.08 * k + k / 2, k, `${side === 'left' ? 'Left' : 'Right'}-third, ${p.feet ? 'full body' : 'wide'}`, p.feet ? 'full_body' : 'wide', `thirds_${side}`,
-      'Placing them on a third leaves space in the direction they face.', 'Lower the phone to waist height, tilt up slightly.', 'waist', 'up');
-    // three-quarter: head to mid-thigh
-    const k2 = clamp(b.h * 0.72 / 0.82, 0.38, 1);
-    box(p.cx + (0.5 - thirdX) * k2, b.y - 0.06 * k2 + k2 / 2, k2, `${side === 'left' ? 'Left' : 'Right'}-third, ¾ body`, 'three_quarter', `thirds_${side}`,
-      'A ¾ crop keeps the outfit while making the face the clear focus.', 'Hold at chest height, level.');
-    // centred half body
-    const k3 = clamp(b.h * 0.5 / 0.7, 0.34, 1);
-    box(p.cx, b.y - 0.07 * k3 + k3 / 2, k3, 'Centred, half body', 'half_body', 'center',
-      'A centred, closer frame feels direct and intimate.', 'Hold at eye level.', 'eye');
+    const Side = side === 'left' ? 'left' : 'right';
+    // estimate full body height from what is visible (head top = b.y)
+    const visFrac = { full_body: 1, three_quarter: 0.75, half_body: 0.55, close_up: 0.3, face: 0.15 }[p.shot] || 1;
+    const Hb = b.h / visFrac;
+    // classic portrait cuts: fraction of the body from the head down
+    const cut = (frac, title, shot, rule, why, tip, h, tilt) => {
+      const k = clamp((frac * Hb) / 0.87, 1 / 3, 1); // 8% headroom, 5% below the cut
+      const cx = rule === 'center' ? p.cx : p.cx + (0.5 - thirdX) * k;
+      box(cx, b.y - 0.08 * k + k / 2, k, title, shot, rule, why, tip, h, tilt);
+    };
+    if (visFrac >= 0.75) cut(0.86, `9/10 body, ${Side} third`, 'nine_tenths', `thirds_${side}`,
+      'Cutting at mid-calf lengthens the legs, with space on the side they face.', 'Lower the phone to waist height, tilt up slightly.', 'waist', 'up');
+    if (visFrac >= 0.55) cut(0.62, `7/10 body, ${Side} third`, 'seven_tenths', `thirds_${side}`,
+      'A mid-thigh cut keeps the outfit while the face stays the focus.', 'Hold at chest height, level.', 'chest', 'level');
+    cut(0.47, 'Half body, centred', 'half_body', 'center',
+      'A centred, closer frame feels direct and intimate.', 'Hold at eye level.', 'eye', 'level');
   } else if (cat === 'food' || cat === 'pet' || cat === 'object') {
     const sub = vis.mainSubject();
     const b = sub ? sub.box : { x: 0.3, y: 0.35, w: 0.4, h: 0.3 };
