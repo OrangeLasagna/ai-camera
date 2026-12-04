@@ -23,10 +23,14 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
+          set +e
           xcodebuild -project Alpha.xcodeproj -target Alpha -configuration Release -sdk iphoneos \
             SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee build.log | grep -E "error:|warning: unre|\*\* BUILD" || true
-          test -d build/Release-iphoneos/Alpha.app || { echo "::error::Build failed"; grep -E "error:" build.log | head -80; exit 1; }
+            build > build.log 2>&1
+          status=$?
+          set -e
+          grep -E "error:|\*\* BUILD" build.log | sort -u | head -120 || true
+          if [ $status -ne 0 ] || [ ! -f build/Release-iphoneos/Alpha.app/Alpha ]; then echo "::error::Build failed"; exit 1; fi
       - name: Package .ipa
         working-directory: ios
         run: |

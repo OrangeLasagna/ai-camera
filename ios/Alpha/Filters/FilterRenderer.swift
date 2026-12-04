@@ -4,6 +4,7 @@ import CoreImage.CIFilterBuiltins
 import Metal
 import UniformTypeIdentifiers
 import ImageIO
+import simd
 
 /// Renders Alpha filters with Core Image: a colour LUT (the per-pixel maths, ported from the web shader)
 /// plus glow, vignette and grain layers.
