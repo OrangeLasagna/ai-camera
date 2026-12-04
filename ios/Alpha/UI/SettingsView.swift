@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var photoMP = AppSettings.photoMP
     @State private var framing = AppSettings.framing
     @State private var haptics = AppSettings.haptics
+    @State private var autoShoot = AppSettings.autoShoot
     @State private var retouchNew = AppSettings.retouchNew
     @State private var confirmClear = false
     @State private var albumCount = AlbumStore.shared.items.count
@@ -57,8 +58,15 @@ struct SettingsView: View {
                         Text("Tight · closer (max 3×)").tag("tight")
                     }
                     .onChange(of: framing) { _, v in AppSettings.framing = v }
+                    Picker("Auto-shoot when locked", selection: $autoShoot) {
+                        Text("Off").tag(0.0)
+                        Text("After 1 s").tag(1.0)
+                        Text("After 2 s").tag(2.0)
+                        Text("After 3 s").tag(3.0)
+                    }
+                    .onChange(of: autoShoot) { _, v in AppSettings.autoShoot = v }
                     Toggle("Haptic guidance", isOn: $haptics).onChange(of: haptics) { _, v in AppSettings.haptics = v }
-                } header: { Text("Composition") } footer: { Text("How much room Alpha leaves around your subject, and how far it may zoom in when composing. Tap anything in the viewfinder to make it your subject.") }
+                } header: { Text("Composition") } footer: { Text("How much room Alpha leaves around your subject, and how far it may zoom in when composing. With auto-shoot, Alpha takes the photo once the rings lock and you hold steady; tap the countdown to cancel. Tap anything in the viewfinder to make it your subject.") }
 
                 Section("Photos") {
                     Picker("Photo size", selection: $photoMP) {

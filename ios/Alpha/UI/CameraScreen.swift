@@ -107,13 +107,26 @@ struct CameraScreen: View {
                     }
                     Spacer()
                     if model.mode == .guide {
-                        HStack(spacing: 6) {
-                            AlphaAvatar(size: 18)
-                            Text(model.locked ? "Locked in" : "Recommended framing").font(.caption.weight(.semibold))
+                        if model.autoShotProgress != nil {
+                            Button { model.cancelAutoShot() } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "timer").font(.system(size: 12, weight: .bold))
+                                    Text("Shooting in \(model.autoShotRemaining)").font(.caption.weight(.bold)).monospacedDigit()
+                                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                                }
+                                .padding(.horizontal, 11).frame(height: 28)
+                                .background(Capsule().fill(Color.mint.opacity(0.3)))
+                                .foregroundStyle(.white)
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                AlphaAvatar(size: 18)
+                                Text(model.locked ? "Locked in" : "Recommended framing").font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10).frame(height: 28)
+                            .background(Capsule().fill(.black.opacity(0.45)))
+                            .foregroundStyle(.white)
                         }
-                        .padding(.horizontal, 10).frame(height: 28)
-                        .background(Capsule().fill(.black.opacity(0.45)))
-                        .foregroundStyle(.white)
                     }
                     Spacer()
                     GlassIcon(system: "grid", on: model.grid) { model.grid.toggle() }
@@ -234,6 +247,13 @@ struct CameraScreen: View {
                         ? AnyShapeStyle(AngularGradient(colors: [.cyan, .pink, .yellow, .mint, .cyan], center: .center))
                         : AnyShapeStyle(Color.white.opacity(0.9)), lineWidth: 4)
                         .frame(width: 86, height: 86)
+                    if let p = model.autoShotProgress {
+                        Circle().trim(from: 0, to: p)
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 92, height: 92)
+                            .animation(.linear(duration: 0.05), value: p)
+                    }
                     AlphaAvatar(size: 70)
                 }
             }

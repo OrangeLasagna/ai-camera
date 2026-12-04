@@ -25,6 +25,46 @@ struct DistanceCardState {
 
 enum ChosenSubject { case person, object }
 
+/// One Euro filter: heavy smoothing when the marker is nearly still (kills jitter),
+/// light smoothing when it moves fast (no lag). Positions are normalised 0...1.
+struct OneEuro {
+    var minCutoff = 1.2
+    var beta = 6.0
+    var dCutoff = 1.0
+    private var x: Double?
+    private var y: Double?
+    private var dx = 0.0
+    private var dy = 0.0
+    private var t: Date?
+
+    init() {}
+
+    mutating func reset() { x = nil; y = nil; dx = 0; dy = 0; t = nil }
+
+    private func alpha(_ cutoff: Double, _ dt: Double) -> Double {
+        let tau = 1.0 / (2.0 * Double.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+    }
+
+    mutating func filter(_ p: CGPoint, _ now: Date) -> CGPoint {
+        let vx = Double(p.x), vy = Double(p.y)
+        guard let px = x, let py = y, let pt = t else {
+            x = vx; y = vy; t = now
+            return p
+        }
+        let dt = max(1.0 / 120.0, now.timeIntervalSince(pt))
+        let ad = alpha(dCutoff, dt)
+        dx += ad * ((vx - px) / dt - dx)
+        dy += ad * ((vy - py) / dt - dy)
+        let speed = (dx * dx + dy * dy).squareRoot()
+        let a = alpha(minCutoff + beta * speed, dt)
+        let nx = px + a * (vx - px)
+        let ny = py + a * (vy - py)
+        x = nx; y = ny; t = now
+        return CGPoint(x: nx, y: ny)
+    }
+}
+
 struct GuideState {
     enum Phase { case show, aim }
     var option: ShotOption
@@ -127,6 +167,15 @@ final class AppModel {
     @ObservationIgnored private var prevFilter: (String, Double)?
     @ObservationIgnored private var unlockSince: Date?
     @ObservationIgnored private var noSubjectSince: Date?
+    // steadier rings
+    @ObservationIgnored private var markerFilter = OneEuro()
+    @ObservationIgnored private var lockCandidateSince: Date?
+    @ObservationIgnored private var outlierFrames = 0
+    // auto-shoot
+    var autoShotProgress: Double?        // 0...1 while counting down
+    var autoShotRemaining = 0
+    var autoShotCancelled = false
+    @ObservationIgnored private var autoShootTask: Task<Void, Never>?
 
     // capture
     var flashOverlay = false
@@ -515,6 +564,7 @@ final class AppModel {
     /// After a coached shot: forget the old plan and start fresh (no automatic re-analysis until the scene changes).
     private func resetAfterShot() {
         hapticTask?.cancel()
+        stopAutoShoot(resetCancel: true)
         guard mode != .live else { return }
         whyTask?.cancel()
         planTask?.cancel()
@@ -535,6 +585,7 @@ final class AppModel {
 
     func exitCoach() {
         hapticTask?.cancel()
+        stopAutoShoot(resetCancel: true)
         planTask?.cancel()
         whyTask?.cancel()
         stopRegionTracking()
@@ -699,6 +750,10 @@ final class AppModel {
         mode = .guide
         locked = false
         prevFilter = nil
+        markerFilter.reset()
+        lockCandidateSince = nil
+        outlierFrames = 0
+        stopAutoShoot(resetCancel: true)
         startHaptics()
         let how = g.regionMode ? "Slowly turn the phone until the ring sits on the crosshair."
             : "Keep the phone where it is and turn your wrist until the two rings meet."
@@ -772,8 +827,10 @@ final class AppModel {
             if g.zoomedIn {
                 d = 0
             } else if let r = g.tracked {
-                g.moving = CGPoint(x: r.cx, y: r.cy)
-                d = hypot(r.cx - 0.5, (r.cy - 0.5) * 4 / 3)
+                let m = markerFilter.filter(CGPoint(x: r.cx, y: r.cy), now)
+                g.moving = m
+                g.lastSeen = now
+                d = hypot(m.x - 0.5, (m.y - 0.5) * 4 / 3)
                 if d < 0.06 {
                     g.zoomedIn = true
                     track(nil)
@@ -784,22 +841,33 @@ final class AppModel {
                 }
             } else {
                 g.moving = nil
+                markerFilter.reset()
             }
         } else if let sub = coachSubject, sub.kind == g.subjectKind {
             var a = CGPoint(x: sub.box.cx, y: sub.box.cy)
             if let rel = g.anchorRel { a = sub.head ?? CGPoint(x: sub.box.x + rel.x * sub.box.w, y: sub.box.y + rel.y * sub.box.h) }
-            // smooth the marker: follow real motion, damp jitter and one-frame jumps
+            // Smooth the marker. A one-frame leap (another person, a bad pose) is ignored for up to
+            // two frames; a real move is followed. Jitter at rest is filtered out by the One Euro filter.
             if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.8 {
-                let jump = hypot(a.x - m.x, a.y - m.y)
-                let k = jump > 0.18 ? 0.2 : jump > 0.05 ? 0.5 : 0.35
-                a = CGPoint(x: m.x + (a.x - m.x) * k, y: m.y + (a.y - m.y) * k)
+                if hypot(a.x - m.x, a.y - m.y) > 0.22 && outlierFrames < 2 {
+                    outlierFrames += 1
+                    a = m
+                } else {
+                    if outlierFrames > 0 && hypot(a.x - m.x, a.y - m.y) > 0.22 { markerFilter.reset() }
+                    outlierFrames = 0
+                    a = markerFilter.filter(a, now)
+                }
+            } else {
+                markerFilter.reset()
+                outlierFrames = 0
+                a = markerFilter.filter(a, now)
             }
             g.moving = a
             g.lastSeen = now
             d = hypot(a.x - g.target.x, (a.y - g.target.y) * 4 / 3)
             let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
             let clipped = sub.box.y < 0.01 || sub.box.y + sub.box.h > 0.99 || sub.box.x < 0.01 || sub.box.x + sub.box.w > 0.99
-            if !g.manualZoom, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.7, size > 0.02 {
+            if !g.manualZoom, !locked, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.7, size > 0.02 {
                 let ratio = g.targetSize / size
                 var z = zoom
                 if clipped && ratio < 1 { z = zoom * 0.92 }                 // subject cut off: back out
@@ -821,11 +889,20 @@ final class AppModel {
         g.distance = d
         guide = g
         let zooming = now.timeIntervalSince(g.zoomChangedAt) < 0.6
+        let fresh = (g.regionMode && g.zoomedIn) || now.timeIntervalSince(g.lastSeen) < 0.3
         if zooming {
             unlockSince = nil
-        } else if !locked && d < 0.07 {
+            lockCandidateSince = nil
+        } else if !locked && d < 0.07 && fresh {
             unlockSince = nil
-            lockIn()
+            if lockCandidateSince == nil { lockCandidateSince = now }
+            if let t = lockCandidateSince, now.timeIntervalSince(t) >= 0.3 {
+                lockCandidateSince = nil
+                lockIn()
+            }
+        } else if !locked {
+            lockCandidateSince = nil
+            unlockSince = nil
         } else if locked && d > 0.18 && !(g.regionMode && g.zoomedIn) {
             if unlockSince == nil { unlockSince = now }
             if let t = unlockSince, now.timeIntervalSince(t) > 0.8 { unlockSince = nil; unlock() }
@@ -847,6 +924,7 @@ final class AppModel {
         guard let plan, let g = guide else { return }
         locked = true
         if AppSettings.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        startAutoShoot()
         if prevFilter == nil {
             prevFilter = (filterId, amount)
             filterId = plan.filterId
@@ -866,12 +944,13 @@ final class AppModel {
                 self.show(toast: why)
             }
         } else {
-            show(toast: "Locked in. Press the shutter.")
+            show(toast: AppSettings.autoShoot > 0 && !autoShotCancelled ? "Locked in. Hold still, Alpha will take it." : "Locked in. Press the shutter.")
         }
     }
 
     private func unlock() {
         locked = false
+        stopAutoShoot(resetCancel: true)
         if mode == .guide { show(toast: "Lost the framing. Find the ring again.") }
     }
 
@@ -880,9 +959,86 @@ final class AppModel {
         guard plan != nil else { return }
         unlockSince = nil
         locked = false
+        stopAutoShoot(resetCancel: true)
         stopRegionTracking()
         guide = nil
         showOptions()
+    }
+
+    // MARK: auto-shoot
+
+    /// After a lock, wait a moment, then count down and take the photo by itself.
+    /// The countdown pauses on a brief wobble and restarts if the framing is lost for 0.3 s.
+    private func startAutoShoot() {
+        autoShootTask?.cancel()
+        autoShotProgress = nil
+        let secs = AppSettings.autoShoot
+        guard secs > 0, !autoShotCancelled else { return }
+        let settle = 0.4
+        autoShootTask = Task { @MainActor [weak self] in
+            let tick = UIImpactFeedbackGenerator(style: .rigid)
+            tick.prepare()
+            var elapsed = 0.0
+            var bad = 0.0
+            var last = Date()
+            var shownRemaining = -1
+            while !Task.isCancelled {
+                guard let self, self.mode == .guide, self.locked, !self.autoShotCancelled else { return }
+                let now = Date()
+                let dt = min(0.2, now.timeIntervalSince(last))
+                last = now
+                if self.autoShotReady(now) {
+                    bad = 0
+                    elapsed += dt
+                } else {
+                    bad += dt
+                    if bad > 0.3 { elapsed = 0 }
+                }
+                if elapsed <= settle {
+                    if self.autoShotProgress != nil { self.autoShotProgress = nil }
+                    shownRemaining = -1
+                } else {
+                    let p = min(1, (elapsed - settle) / secs)
+                    self.autoShotProgress = p
+                    let remaining = max(1, Int(ceil(secs * (1 - p))))
+                    if remaining != shownRemaining {
+                        shownRemaining = remaining
+                        self.autoShotRemaining = remaining
+                        if AppSettings.haptics { tick.impactOccurred(intensity: 0.7) }
+                    }
+                    if p >= 1 {
+                        self.autoShotProgress = nil
+                        self.autoShootTask = nil
+                        self.shutter()
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
+    }
+
+    private func autoShotReady(_ now: Date) -> Bool {
+        guard let g = guide, g.phase == .aim else { return false }
+        guard !saving, !steadying, editor == nil, !showSettings, !showAlbum, shotPreview == nil else { return false }
+        guard now.timeIntervalSince(g.zoomChangedAt) > 0.6 else { return false }
+        if hasMotion && rotRate > 0.6 { return false }                 // phone still swinging
+        if g.regionMode && g.zoomedIn { return true }
+        return g.distance < 0.11 && now.timeIntervalSince(g.lastSeen) < 0.4
+    }
+
+    private func stopAutoShoot(resetCancel: Bool) {
+        autoShootTask?.cancel()
+        autoShootTask = nil
+        autoShotProgress = nil
+        if resetCancel { autoShotCancelled = false }
+    }
+
+    /// Tapped the countdown: don't auto-shoot this composition, the shutter is yours.
+    func cancelAutoShot() {
+        autoShotCancelled = true
+        stopAutoShoot(resetCancel: false)
+        show(toast: "Auto-shoot paused for this shot. Press the shutter when you're ready.")
     }
 
     // MARK: capture
@@ -923,6 +1079,7 @@ final class AppModel {
 
     private func fire() {
         guard started, !saving else { return }
+        stopAutoShoot(resetCancel: false)
         saving = true
         var fid = filterId, amt = amount
         let portraitNow = snap.category == .portrait

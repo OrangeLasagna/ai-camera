@@ -80,6 +80,11 @@ enum AppSettings {
     static var framingRoom: Double { framing == "wide" ? 1.28 : framing == "tight" ? 1.0 : 1.12 }
     static var maxComposeZoom: Double { framing == "wide" ? 2.0 : framing == "tight" ? 3.0 : 2.5 }
 
+    /// Auto-shoot countdown in seconds after the framing locks; 0 = off.
+    static var autoShoot: Double {
+        get { d.object(forKey: "autoShoot") == nil ? 2 : d.double(forKey: "autoShoot") }
+        set { d.set(newValue, forKey: "autoShoot") }
+    }
     static var haptics: Bool {
         get { d.object(forKey: "haptics") == nil ? true : d.bool(forKey: "haptics") }
         set { d.set(newValue, forKey: "haptics") }

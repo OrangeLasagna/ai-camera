@@ -145,7 +145,18 @@ final class VisionEngine {
         if let nk = neck, let root = p(.root) { dist = 0.5 * fh / max(0.01, len(nk, root)) }
         else if let le = p(.leftEye), let re = p(.rightEye) { dist = 0.063 * fh / max(0.004, len(le, re)) }
 
-        let head = p(.nose) ?? neck
+        // Head point: nose, else between the eyes or ears, else estimated above the neck.
+        // (Falling straight back to the neck made the guide ring jump whenever the nose was missed.)
+        func mid(_ a: CGPoint?, _ b: CGPoint?) -> CGPoint? {
+            guard let a, let b else { return nil }
+            return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        }
+        var head = p(.nose) ?? mid(p(.leftEye), p(.rightEye)) ?? mid(p(.leftEar), p(.rightEar))
+        if head == nil, let nk = neck {
+            var lift = 0.06
+            if let ls = p(.leftShoulder), let rs = p(.rightShoulder) { lift = Double(abs(ls.x - rs.x)) * aspect * 0.6 }
+            head = CGPoint(x: nk.x, y: max(0, nk.y - CGFloat(lift)))
+        }
         return PersonInfo(box: NRect(x: x0, y: y0, w: x1 - x0, h: y1 - y0), head: head, cut: cut, facing: facing, distance: dist, feet: feet)
     }
 
