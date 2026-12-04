@@ -58,6 +58,7 @@ enum Planner {
     All text fields: plain friendly English, short (under 20 words), specific to what you see. The filter "why" names the subject and what the filter does for it, e.g. "Soft glow for the long-haired woman in the beige fluffy coat, keeping detail with a retro digicam feel.", "Soft light and faint colour grain for the short-haired woman thinking by the window, for an old-phone feel.", "Soft glow for the girl in glasses, keeping detail with a retro digital texture."
     Filter taste: CCD Glow is the go-to for most daytime portraits, including bright outdoor ones; Phone 2013 suits quiet, moody window light; Portrait 400 suits warm, golden light on skin; Cine 800T suits night and neon.
     Composition titles use the cut and the rule, e.g. "7/10 body, right third", "Half body, centred", "9/10 body, left third".
+    If the context says night is true: frame around the light sources (signs, lamps, windows) and avoid large empty dark areas; for a close portrait with flash_will_fire, choose CCD Glow for the classic digicam flash look; for city lights and neon without flash, choose Cine 800T; for candle or warm lamp light, choose Portrait 400 or Café Warm; mention holding still in the tips.
     """
 
     static let photoMode = """

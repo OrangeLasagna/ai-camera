@@ -104,10 +104,10 @@ enum FilterLibrary {
     static func byId(_ id: String) -> AlphaFilter { all.first { $0.id == id } ?? all[0] }
 
     /// On-device filter choice from scene category, Apple's scene labels and the light.
-    static func pick(category: SceneCategory, stats s: SceneStats, labels: [String] = []) -> (id: String, strength: Double, why: String) {
+    static func pick(category: SceneCategory, stats s: SceneStats, labels: [String] = [], night darkExposure: Bool = false, flash: Bool = false) -> (id: String, strength: Double, why: String) {
         let L = labels.joined(separator: " ").lowercased()
         func has(_ words: [String]) -> Bool { words.contains { L.contains($0) } }
-        let night = s.luma < 0.22 || has(["night", "neon", "concert", "fireworks"])
+        let night = darkExposure || s.luma < 0.22 || has(["night", "neon", "concert", "fireworks"])
         let golden = has(["sunset", "sunrise", "dusk", "golden"]) || (s.warmth > 0.09 && s.luma > 0.3)
         let warm = s.warmth > 0.05, cool = s.warmth < -0.02
         let flat = s.contrast < 0.45, bright = s.luma > 0.58
@@ -122,6 +122,8 @@ enum FilterLibrary {
 
         switch category {
         case .portrait, .pet:
+            if night && flash { return ("ccd_glow", 0.85, "Flash plus CCD glow gives \(what) the classic digicam night look.") }
+            if night && (s.warmth > 0.06 || has(["candle", "lamp", "restaurant", "bar"])) { return ("film_portrait", 0.85, "Warm film tones keep \(what) glowing in candle and lamp light.") }
             if night { return ("film_tungsten", 0.85, "Teal night tones and glowing highlights give \(what) a cinematic feel.") }
             if golden { return indoor ? ("film_portrait", 0.85, "Creamy, warm film tones flatter \(what) in golden light.")
                                       : ("ccd_sunset", 0.85, "A warm digicam glow makes \(what) feel like a golden-hour memory.") }

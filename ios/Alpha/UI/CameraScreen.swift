@@ -72,7 +72,8 @@ struct CameraScreen: View {
             CameraPreview(session: model.camera.session, token: model.previewToken, mirrored: model.position == .front)
             if model.filterActive { FilterPreview(model: model).allowsHitTesting(false) }
             OverlayView(model: model).allowsHitTesting(false)
-            if model.flash { Color.white.opacity(0.7).allowsHitTesting(false) }
+            if model.flashOverlay { Color.white.opacity(0.7).allowsHitTesting(false) }
+            if model.steadying { SteadyRing(progress: model.steadyProgress).allowsHitTesting(false) }
         }
         .frame(width: width, height: height)
         .contentShape(Rectangle())
@@ -85,8 +86,20 @@ struct CameraScreen: View {
             .onEnded { _ in pinchStart = nil })
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
-                HStack {
+                HStack(spacing: 8) {
                     GlassIcon(system: "arrow.triangle.2.circlepath.camera") { model.flipCamera() }
+                    if model.camera.hasFlash {
+                        GlassIcon(system: model.flash.symbol, on: model.flashWillFire) { model.flash = model.flash.next }
+                    }
+                    if model.night {
+                        HStack(spacing: 4) {
+                            Image(systemName: "moon.fill").font(.system(size: 11, weight: .bold))
+                            Text("Night").font(.caption.weight(.bold))
+                        }
+                        .padding(.horizontal, 9).frame(height: 26)
+                        .background(Capsule().fill(Color.yellow.opacity(0.22)))
+                        .foregroundStyle(.yellow)
+                    }
                     Spacer()
                     if model.mode == .guide {
                         HStack(spacing: 6) {
@@ -102,7 +115,7 @@ struct CameraScreen: View {
                     GlassIcon(system: "gearshape") { model.showSettings = true }
                 }
                 if let t = model.toast {
-                    ToastView(text: t, undo: model.toastUndo).frame(maxWidth: width - 20)
+                    ToastView(text: t, undo: model.toastUndo, actionLabel: model.toastActionLabel).frame(maxWidth: width - 20)
                 }
             }
             .padding(10)
@@ -303,9 +316,28 @@ struct AlphaAvatar: View {
     }
 }
 
+struct SteadyRing: View {
+    let progress: Double
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(.white.opacity(0.25), lineWidth: 5)
+                Circle().trim(from: 0, to: progress).stroke(Color.yellow, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
+                Image(systemName: "moon.fill").font(.system(size: 22)).foregroundStyle(.yellow)
+            }
+            .frame(width: 72, height: 72)
+            Text("Hold still").font(.headline).foregroundStyle(.white)
+        }
+        .padding(18)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 struct ToastView: View {
     let text: String
     let undo: (() -> Void)?
+    var actionLabel = "Undo"
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             AlphaAvatar(size: 30)
@@ -314,7 +346,7 @@ struct ToastView: View {
                 Text(text).font(.subheadline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            if let undo { Button("Undo", action: undo).font(.footnote.weight(.semibold)).padding(.horizontal, 10).frame(height: 30).background(Capsule().fill(.white.opacity(0.14))).foregroundStyle(.white) }
+            if let undo { Button(actionLabel, action: undo).font(.footnote.weight(.semibold)).padding(.horizontal, 10).frame(height: 30).background(Capsule().fill(.white.opacity(0.14))).foregroundStyle(.white) }
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))

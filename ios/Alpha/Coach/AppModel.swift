@@ -8,6 +8,12 @@ import ImageIO
 
 enum CoachMode { case live, distance, scan, options, guide }
 
+enum FlashSetting: String, CaseIterable {
+    case off, auto, on
+    var next: FlashSetting { self == .off ? .auto : self == .auto ? .on : .off }
+    var symbol: String { self == .off ? "bolt.slash.fill" : self == .auto ? "bolt.badge.automatic.fill" : "bolt.fill" }
+}
+
 struct DistanceCardState {
     var title = "Looking for your subject…"
     var sub = "Point the camera at what you want to shoot."
@@ -115,8 +121,19 @@ final class AppModel {
     @ObservationIgnored private var noSubjectSince: Date?
 
     // capture
-    var flash = false
+    var flashOverlay = false
     var shotPreview: UIImage?
+    var flash = FlashSetting(rawValue: UserDefaults.standard.string(forKey: "flash") ?? "auto") ?? .auto {
+        didSet { UserDefaults.standard.set(flash.rawValue, forKey: "flash") }
+    }
+    var flashScene = false
+    var night = false
+    var steadying = false
+    var steadyProgress = 0.0
+    var toastActionLabel = "Undo"
+    @ObservationIgnored private var rotRate = 0.0
+    @ObservationIgnored private var nightScore = 0.0
+    @ObservationIgnored private var lastNightAdvice = Date.distantPast
     var saving = false
     var lastThumb: UIImage?
     @ObservationIgnored var lastShot: EditorSession?
@@ -135,6 +152,7 @@ final class AppModel {
                 self.camera.onFrame = { [weak self] pb in self?.handleFrame(pb) }
                 self.camera.onSystemZoom = { [weak self] z in self?.zoom = Double(z) }
                 self.camera.onShutter = { [weak self] in self?.flashNow() }
+                self.camera.onFlashScene = { [weak self] v in self?.flashScene = v }
                 self.camera.start(position: self.position) { ok in
                     self.started = ok
                     self.previewToken += 1
@@ -158,6 +176,7 @@ final class AppModel {
             self.hasMotion = true
             self.roll = atan2(g.x, -g.y) * 180 / .pi
             self.pitch = asin(max(-1, min(1, g.z))) * 180 / .pi
+            if let r = m?.rotationRate { self.rotRate = sqrt(r.x * r.x + r.y * r.y + r.z * r.z) }
         }
     }
 
@@ -266,6 +285,7 @@ final class AppModel {
     private func visionUpdate(_ s: VisionSnapshot) {
         snap = s
         let now = Date()
+        updateNight(s)
         if mode == .live || mode == .distance { autoPick(s, now) }
         switch mode {
         case .live: break
@@ -275,11 +295,70 @@ final class AppModel {
         }
     }
 
+    // MARK: night
+
+    /// Darkness from exposure (ISO, shutter time) and picture brightness, with hysteresis.
+    private func updateNight(_ s: VisionSnapshot) {
+        let e = camera.exposure
+        let isoN = min(1, max(0, (e.iso / max(1, e.maxISO) - 0.2) / 0.4))
+        let durN = min(1, max(0, (e.seconds - 1.0 / 40) / (1.0 / 15 - 1.0 / 40)))
+        let lumaN = min(1, max(0, (0.3 - s.stats.luma) / 0.2))
+        let raw = max(lumaN, 0.6 * isoN + 0.4 * durN)
+        nightScore += (raw - nightScore) * 0.15
+        if !night && nightScore > 0.6 {
+            night = true
+            nightAdvice()
+        } else if night && nightScore < 0.35 {
+            night = false
+        }
+    }
+
+    private var closePortrait: Bool {
+        snap.category == .portrait && (snap.person?.distance ?? 9) < 3.5
+    }
+
+    /// What the flash will actually do. In Auto, Alpha keeps it off for night scenes without a close person so lights glow.
+    var effectiveFlash: AVCaptureDevice.FlashMode {
+        switch flash {
+        case .off: return .off
+        case .on: return .on
+        case .auto: return night && !closePortrait ? .off : .auto
+        }
+    }
+
+    var flashWillFire: Bool { effectiveFlash == .on || (effectiveFlash == .auto && flashScene) }
+
+    private func nightAdvice() {
+        guard Date().timeIntervalSince(lastNightAdvice) > 90, mode == .live || mode == .distance else { return }
+        lastNightAdvice = Date()
+        if closePortrait {
+            if flash == .off {
+                show(toast: "It's dark. Turn the flash on for a sharp portrait, and I'll pair it with CCD Glow for the classic digicam flash look.", action: "Flash on") { [weak self] in
+                    self?.flash = .on
+                    self?.toast = nil
+                }
+            } else {
+                show(toast: "It's dark. Flash is ready for the portrait, and I'll use CCD Glow for that digicam flash look.")
+            }
+        } else if [SceneCategory.street, .landscape, .architecture, .scene].contains(snap.category) {
+            if flash == .on {
+                show(toast: "Night scene. Flash will flatten the lights, so Auto lets them glow. Hold still when you shoot.", action: "Use Auto") { [weak self] in
+                    self?.flash = .auto
+                    self?.toast = nil
+                }
+            } else {
+                show(toast: "Night scene. I'll keep the flash off so the lights glow and use Cine 800T. Hold still when you shoot.")
+            }
+        } else {
+            show(toast: "Low light. I'll keep the mood without flash. Hold the phone steady and I'll wait for a sharp moment.")
+        }
+    }
+
     /// Alpha's live filter choice; in Auto mode it is applied once it has been stable for ~1.5 s.
     private func autoPick(_ s: VisionSnapshot, _ now: Date) {
         guard now.timeIntervalSince(lastPick) > 0.5 else { return }
         lastPick = now
-        let p = FilterLibrary.pick(category: s.category, stats: s.stats, labels: s.labels)
+        let p = FilterLibrary.pick(category: s.category, stats: s.stats, labels: s.labels, night: night, flash: flashWillFire)
         alphaPick = p.id
         guard autoFilter else { return }
         if p.id != pickCandidate { pickCandidate = p.id; pickSince = now; return }
@@ -302,8 +381,9 @@ final class AppModel {
 
     // MARK: toast
 
-    func show(toast text: String, undo: (() -> Void)? = nil) {
+    func show(toast text: String, action label: String = "Undo", undo: (() -> Void)? = nil) {
         toast = text
+        toastActionLabel = label
         toastUndo = undo
         toastTask?.cancel()
         let secs = max(4.5, Double(text.count) * 0.07)
@@ -419,7 +499,10 @@ final class AppModel {
         plan = nil
         scanEdges = snap.edges.isEmpty ? (0..<120).map { _ in CGPoint(x: Double.random(in: 0...1), y: Double.random(in: 0...1)) } : snap.edges
         show(toast: "Analysing the composition. Hold the phone steady…")
-        let summary = snap.summary()
+        var summary = snap.summary()
+        summary["night"] = night
+        summary["flash"] = flash.rawValue
+        summary["flash_will_fire"] = flashWillFire
         let fallbackSnap = snap
         snapSubject = snap.mainSubject
         snapZoom = zoom
@@ -617,27 +700,61 @@ final class AppModel {
     // MARK: capture
 
     func flashNow() {
-        flash = true
+        flashOverlay = true
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 180_000_000)
-            self?.flash = false
+            self?.flashOverlay = false
         }
     }
 
+    /// At night (without flash) wait up to 1.5 s for the phone to be steady before firing.
     func shutter() {
+        guard started, !saving, !steadying else { return }
+        guard night, position == .back, !flashWillFire else { fire(); return }
+        steadying = true
+        steadyProgress = 0
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let start = Date()
+            var stableSince: Date?
+            while Date().timeIntervalSince(start) < 1.5 {
+                if self.rotRate < 0.06 {
+                    if stableSince == nil { stableSince = Date() }
+                    if let st = stableSince, Date().timeIntervalSince(st) > 0.35 { break }
+                } else {
+                    stableSince = nil
+                }
+                self.steadyProgress = min(1, Date().timeIntervalSince(start) / 1.5)
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+            self.steadyProgress = 1
+            self.steadying = false
+            self.fire()
+        }
+    }
+
+    private func fire() {
         guard started, !saving else { return }
         saving = true
-        let fid = filterId, amt = amount
-        let why = mode == .guide && locked && plan != nil ? "\(FilterLibrary.byId(plan!.filterId).name): \(plan!.filterWhy)" : ""
+        var fid = filterId, amt = amount
+        let portraitNow = snap.category == .portrait
+        var why = mode == .guide && locked && plan != nil ? "\(FilterLibrary.byId(plan!.filterId).name): \(plan!.filterWhy)" : ""
+        let auto = autoFilter && !(mode == .guide && locked)
         let planCopy = plan
         let wasCoaching = mode == .guide || mode == .options
-        camera.capture { [weak self] result in
+        camera.capture(flash: effectiveFlash) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let e):
                 self.saving = false
                 self.show(toast: "Couldn't take the photo: \(e.localizedDescription)")
-            case .success(let data):
+            case .success(let shot):
+                let data = shot.data
+                // Flash on a person in the dark: the classic digicam flash look beats night tones.
+                if shot.flashFired && portraitNow && (auto || fid == "film_tungsten") && fid != "ccd_glow" && fid != "original" {
+                    fid = "ccd_glow"; amt = 0.85
+                    why = "Flash fired, so I used CCD Glow for the classic digicam flash look."
+                }
                 DispatchQueue.global(qos: .userInitiated).async {
                     let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: nil)
                     DispatchQueue.main.async {

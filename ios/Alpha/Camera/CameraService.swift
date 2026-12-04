@@ -11,7 +11,7 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var input: AVCaptureDeviceInput?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private let lock = NSLock()
-    private var handlers: [Int64: (Result<Data, Error>) -> Void] = [:]
+    private var handlers: [Int64: (Result<Shot, Error>) -> Void] = [:]
 
     private(set) var device: AVCaptureDevice?
     private(set) var position: AVCaptureDevice.Position = .back
@@ -25,6 +25,11 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var onSystemZoom: ((CGFloat) -> Void)?
     /// Called on the main queue the moment the shutter fires.
     var onShutter: (() -> Void)?
+    /// Called on the main queue when "auto flash would fire" changes.
+    var onFlashScene: ((Bool) -> Void)?
+    private var flashObservation: NSKeyValueObservation?
+
+    struct Shot { var data: Data; var flashFired: Bool }
 
     enum CameraError: Error { case noData }
 
@@ -92,11 +97,21 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if dev.isFocusModeSupported(.continuousAutoFocus) { dev.focusMode = .continuousAutoFocus }
             if dev.isExposureModeSupported(.continuousAutoExposure) { dev.exposureMode = .continuousAutoExposure }
             if dev.isSmoothAutoFocusSupported { dev.isSmoothAutoFocusEnabled = true }
+            if dev.isLowLightBoostSupported { dev.automaticallyEnablesLowLightBoostWhenAvailable = true }
             dev.unlockForConfiguration()
         }
 
         photoOutput.maxPhotoQualityPrioritization = .quality
         applyPhotoSize()
+        let monitor = AVCapturePhotoSettings()
+        if photoOutput.supportedFlashModes.contains(.auto) { monitor.flashMode = .auto }
+        photoOutput.photoSettingsForSceneMonitoring = monitor
+        if flashObservation == nil {
+            flashObservation = photoOutput.observe(\.isFlashScene, options: [.initial, .new]) { [weak self] out, _ in
+                let v = out.isFlashScene
+                DispatchQueue.main.async { self?.onFlashScene?(v) }
+            }
+        }
 
         if let c = videoOutput.connection(with: .video) {
             if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
@@ -178,9 +193,17 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    /// Current exposure, used to tell how dark the scene is.
+    var exposure: (iso: Double, maxISO: Double, seconds: Double) {
+        guard let d = device else { return (0, 1, 0) }
+        return (Double(d.iso), Double(d.activeFormat.maxISO), CMTimeGetSeconds(d.exposureDuration))
+    }
+
+    var hasFlash: Bool { !photoOutput.supportedFlashModes.isEmpty && photoOutput.supportedFlashModes != [.off] }
+
     // MARK: photo
 
-    func capture(completion: @escaping (Result<Data, Error>) -> Void) {
+    func capture(flash: AVCaptureDevice.FlashMode, completion: @escaping (Result<Shot, Error>) -> Void) {
         sessionQueue.async {
             let settings: AVCapturePhotoSettings
             if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
@@ -190,6 +213,7 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             settings.photoQualityPrioritization = .quality
+            settings.flashMode = self.photoOutput.supportedFlashModes.contains(flash) ? flash : .off
             if let c = self.photoOutput.connection(with: .video) {
                 let angle = self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
                 if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
@@ -213,9 +237,9 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         lock.lock()
         let handler = handlers.removeValue(forKey: photo.resolvedSettings.uniqueID)
         lock.unlock()
-        let result: Result<Data, Error>
+        let result: Result<Shot, Error>
         if let e = error { result = .failure(e) }
-        else if let d = photo.fileDataRepresentation() { result = .success(d) }
+        else if let d = photo.fileDataRepresentation() { result = .success(Shot(data: d, flashFired: photo.resolvedSettings.isFlashEnabled)) }
         else { result = .failure(CameraError.noData) }
         DispatchQueue.main.async { handler?(result) }
     }
