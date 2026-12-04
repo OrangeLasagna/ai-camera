@@ -10,7 +10,13 @@ struct OptionsSheet: View {
             HStack(spacing: 10) {
                 AlphaAvatar(size: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Alpha's \(plan.options.count) \(plan.options.count == 1 ? "way" : "ways") to shoot").font(.headline)
+                    HStack(spacing: 6) {
+                        Text("Alpha's \(plan.options.count) \(plan.options.count == 1 ? "way" : "ways") to shoot").font(.headline)
+                        Text(plan.fromClaude ? "Claude" : "On-device").font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(plan.fromClaude ? Color.cyan.opacity(0.25) : Color.orange.opacity(0.25)))
+                            .foregroundStyle(plan.fromClaude ? Color.cyan : Color.orange)
+                    }
                     Text("For \(plan.subject). Try each one and shoot a few.").font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer()

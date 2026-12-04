@@ -647,7 +647,7 @@ final class AppModel {
                         plan = try await Planner.planWithClaude(jpeg: jpeg, context: summary)
                     } catch {
                         plan = Planner.planOnDevice(fallbackSnap)
-                        plan.note = "Couldn't reach Claude (\(error.localizedDescription)). Showing on-device suggestions."
+                        plan.note = "Couldn't use Claude: \(error.localizedDescription). Showing on-device suggestions."
                     }
                 }
                 let wait = 1.5 - Date().timeIntervalSince(started)

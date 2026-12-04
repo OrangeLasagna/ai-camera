@@ -44,9 +44,26 @@ enum PlannerError: LocalizedError {
     case noPlan
     var errorDescription: String? {
         switch self {
-        case .http(let code, let msg): return code == 401 ? "Your Claude key was rejected" : msg
-        case .noPlan: return "No plan returned"
+        case .http(let code, let msg): return Planner.friendly(code: code, message: msg)
+        case .noPlan: return "Claude's answer came back incomplete"
         }
+    }
+}
+
+/// The outcome of the most recent Claude call, shown in Settings.
+enum ClaudeStatus {
+    private static let d = UserDefaults.standard
+    static func record(ok: Bool, message: String, seconds: Double, attempts: Int) {
+        d.set(ok, forKey: "cs.ok"); d.set(message, forKey: "cs.msg"); d.set(Date(), forKey: "cs.date")
+        d.set(seconds, forKey: "cs.secs"); d.set(attempts, forKey: "cs.attempts")
+    }
+    static var summary: String {
+        guard let date = d.object(forKey: "cs.date") as? Date else { return "No analyses yet" }
+        let t = DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short)
+        let tries = d.integer(forKey: "cs.attempts")
+        let retry = tries > 1 ? " after \(tries) tries" : ""
+        if d.bool(forKey: "cs.ok") { return String(format: "✓ Worked at %@ in %.1f s%@", t, d.double(forKey: "cs.secs"), retry) }
+        return "✗ Failed at \(t)\(retry): \(d.string(forKey: "cs.msg") ?? "unknown error")"
     }
 }
 
@@ -116,32 +133,96 @@ enum Planner {
         let toolChoice: [String: String] = ["type": "tool", "name": "shot_plan"]
         var body: [String: Any] = [:]
         body["model"] = AppSettings.model
-        body["max_tokens"] = 1400
+        body["max_tokens"] = 2500
         body["system"] = photoMode ? system + photoMode_ : system
         body["tools"] = [tool]
         body["tool_choice"] = toolChoice
         body["messages"] = [message]
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
-        req.timeoutInterval = 40
+        req.timeoutInterval = 45
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(AppSettings.apiKey, forHTTPHeaderField: "x-api-key")
         req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        if let usage = json["usage"] as? [String: Any] {
-            let input = (usage["input_tokens"] as? Int ?? 0) + (usage["cache_creation_input_tokens"] as? Int ?? 0) + (usage["cache_read_input_tokens"] as? Int ?? 0)
-            Spend.add(inputTokens: input, outputTokens: usage["output_tokens"] as? Int ?? 0)
+
+        // Up to 3 tries for temporary problems (patchy mobile data, Claude briefly busy).
+        let started = Date()
+        var attempt = 0
+        var lastError: Error = PlannerError.noPlan
+        while attempt < 3 {
+            attempt += 1
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                if let usage = json["usage"] as? [String: Any] {
+                    let input = (usage["input_tokens"] as? Int ?? 0) + (usage["cache_creation_input_tokens"] as? Int ?? 0) + (usage["cache_read_input_tokens"] as? Int ?? 0)
+                    Spend.add(inputTokens: input, outputTokens: usage["output_tokens"] as? Int ?? 0)
+                }
+                let http = resp as? HTTPURLResponse
+                let code = http?.statusCode ?? 0
+                guard code == 200 else {
+                    let msg = ((json["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
+                    lastError = PlannerError.http(code, msg)
+                    if [408, 429, 500, 502, 503, 504, 529].contains(code), attempt < 3 {
+                        let wait = Double(http?.value(forHTTPHeaderField: "retry-after") ?? "") ?? 1.2 * Double(attempt)
+                        try await Task.sleep(nanoseconds: UInt64(min(wait, 6) * 1_000_000_000))
+                        continue
+                    }
+                    break
+                }
+                guard let content = json["content"] as? [[String: Any]],
+                      let input = content.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any],
+                      input["options"] != nil else {
+                    lastError = PlannerError.noPlan
+                    if attempt < 3 { continue }
+                    break
+                }
+                ClaudeStatus.record(ok: true, message: "", seconds: Date().timeIntervalSince(started), attempts: attempt)
+                return parse(input)
+            } catch let e as URLError {
+                lastError = e
+                let retryable: [URLError.Code] = [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .secureConnectionFailed]
+                if retryable.contains(e.code), attempt < 3, Date().timeIntervalSince(started) < 50 {
+                    try await Task.sleep(nanoseconds: 800_000_000)
+                    continue
+                }
+                break
+            }
         }
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else {
-            let msg = ((json["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
-            throw PlannerError.http(code, msg)
+        let msg = friendly(lastError)
+        ClaudeStatus.record(ok: false, message: msg, seconds: Date().timeIntervalSince(started), attempts: attempt)
+        throw PlannerError.http(0, msg)
+    }
+
+    /// Plain-English reasons for the most common failures.
+    static func friendly(code: Int, message: String) -> String {
+        let m = message.lowercased()
+        switch code {
+        case 0: return message
+        case 401: return "Your Claude key was rejected. Check it in Settings"
+        case 400 where m.contains("credit"): return "Your API credit has run out. Top up in the Claude Console"
+        case 403: return "This key isn't allowed to use this model"
+        case 404: return "The selected model isn't available to your key"
+        case 413: return "The photo was too large to send"
+        case 429: return "Too many requests right now. Wait a moment and try again"
+        case 500, 502, 503, 504: return "Claude had a temporary server problem"
+        case 529: return "Claude is busy right now. Try again in a moment"
+        default: return message
         }
-        guard let content = json["content"] as? [[String: Any]],
-              let input = content.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] else { throw PlannerError.noPlan }
-        return parse(input)
+    }
+
+    static func friendly(_ e: Error) -> String {
+        if let u = e as? URLError {
+            switch u.code {
+            case .notConnectedToInternet: return "No internet connection"
+            case .timedOut: return "The connection was too slow and timed out"
+            case .networkConnectionLost: return "The connection dropped mid-way"
+            default: return "Network problem (\(u.code.rawValue))"
+            }
+        }
+        return e.localizedDescription
     }
 
     private static var photoMode_: String { photoMode }

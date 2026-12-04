@@ -31,6 +31,7 @@ struct SettingsView: View {
                         Spacer()
                         Text(testResult).font(.footnote).foregroundStyle(testResult.hasPrefix("✓") ? .green : .orange)
                     }
+                    LabeledContent("Last analysis") { Text(ClaudeStatus.summary).font(.footnote).multilineTextAlignment(.trailing) }
                     Picker("Model", selection: $modelId) {
                         ForEach(AppSettings.models, id: \.id) { Text($0.name).tag($0.id) }
                     }
