@@ -71,6 +71,15 @@ enum AppSettings {
         get { d.object(forKey: "photoMP") == nil ? 24 : d.integer(forKey: "photoMP") }
         set { d.set(newValue, forKey: "photoMP") }
     }
+    /// Framing style: how much room Alpha leaves around the subject.
+    static var framing: String {
+        get { d.string(forKey: "framing") ?? "balanced" }
+        set { d.set(newValue, forKey: "framing") }
+    }
+    /// Extra room multiplier and maximum zoom for the framing style.
+    static var framingRoom: Double { framing == "wide" ? 1.28 : framing == "tight" ? 1.0 : 1.12 }
+    static var maxComposeZoom: Double { framing == "wide" ? 2.0 : framing == "tight" ? 3.0 : 2.5 }
+
     static var heif: Bool {
         get { d.object(forKey: "heif") == nil ? true : d.bool(forKey: "heif") }
         set { d.set(newValue, forKey: "heif") }

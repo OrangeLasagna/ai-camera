@@ -11,8 +11,11 @@ struct ShotOption: Identifiable {
     var tip: String
     var why: String
 
-    /// 3:4 crop window (same aspect as the frame) around the box.
-    var crop: NRect { NRect.crop(cx: box.cx, cy: box.cy, k: max(box.w, box.h)) }
+    /// 3:4 crop window around the box, with breathing room and a zoom cap from the framing style.
+    var crop: NRect {
+        let k = min(1, max(1 / AppSettings.maxComposeZoom, max(box.w, box.h) * AppSettings.framingRoom))
+        return NRect.crop(cx: box.cx, cy: box.cy, k: k)
+    }
 
     var ruleName: String {
         ["thirds_left": "Left third", "thirds_right": "Right third", "center": "Centred", "golden": "Golden ratio", "symmetry": "Symmetry",
@@ -51,6 +54,8 @@ enum Planner {
     static let system = """
     You are Alpha, an expert photographer standing next to the user, inside their iPhone camera app.
     You see one live frame from the camera (portrait 3:4). Plan how to shoot this scene.
+    Prefer natural, slightly wider framings that keep some environment: never zoom in more than needed, keep boxes at least 0.4 wide (no more than 2.5x zoom), and when there are several options make at least one of them close to the full frame.
+    If the context has user_selected_subject, that is the subject the user tapped: build every composition around it (thirds, lead room and headroom relative to it), even if other people or objects are more prominent.
     Return 1 to 4 genuinely different compositions (only as many as are truly good; two strong options beat four weak ones) that the user can reach from roughly where they stand by turning the phone, changing camera height and zooming in.
     Each composition box is in normalised image coordinates (0 to 1, origin top-left) and outlines exactly what the final photo should contain. The image itself is 3:4, so a box with equal w and h fractions is already a 3:4 photo; the app expands each box to that shape around its centre, so keep w and h roughly equal. Boxes may extend slightly beyond the frame (down to -0.15 or up to 1.15) when the user should turn the phone toward that side.
     Composition rules: rule of thirds with lead room in the direction the subject faces or moves; comfortable headroom; never crop at joints (ankles, knees, wrists, elbows); keep full-body shots with feet in frame; for people prefer the classic portrait cuts: full body, 9/10 body (cut at mid-calf, which lengthens the legs), 7/10 body (cut at mid-thigh, outfit plus face) and half body (cut at the waist, intimate); a seated person by a window suits 9/10 at about 1.8x on a third or half body at about 2.4x centred; keep horizons level and on a third; use leading lines, symmetry and frames-within-frames that exist in the scene; avoid poles or signs growing out of heads; give food a hero angle (45 degrees for drinks and tall dishes, overhead for flat plates); for landscapes give the sky or foreground the larger share depending on which is more interesting.

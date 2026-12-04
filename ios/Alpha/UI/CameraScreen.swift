@@ -77,6 +77,9 @@ struct CameraScreen: View {
         }
         .frame(width: width, height: height)
         .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { loc in
+            model.selectSubject(at: CGPoint(x: loc.x / width, y: loc.y / height))
+        }
         .gesture(MagnifyGesture()
             .onChanged { v in
                 if pinchStart == nil { pinchStart = model.zoom }
@@ -113,6 +116,18 @@ struct CameraScreen: View {
                     Spacer()
                     GlassIcon(system: "grid", on: model.grid) { model.grid.toggle() }
                     GlassIcon(system: "gearshape") { model.showSettings = true }
+                }
+                if model.chosen != nil && (model.mode == .live || model.mode == .distance) {
+                    Button { model.clearSubject() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "scope").font(.system(size: 12, weight: .bold))
+                            Text(model.coachSubject == nil ? "Finding your subject…" : "Your subject").font(.caption.weight(.semibold))
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                        }
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .background(Capsule().fill(Color.cyan.opacity(0.25)))
+                        .foregroundStyle(.cyan)
+                    }
                 }
                 if let t = model.toast {
                     ToastView(text: t, undo: model.toastUndo, actionLabel: model.toastActionLabel).frame(maxWidth: width - 20)

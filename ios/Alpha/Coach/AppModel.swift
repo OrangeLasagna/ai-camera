@@ -23,6 +23,8 @@ struct DistanceCardState {
     var showSkip = false
 }
 
+enum ChosenSubject { case person, object }
+
 struct GuideState {
     enum Phase { case show, aim }
     var option: ShotOption
@@ -39,6 +41,7 @@ struct GuideState {
     var lastZoomFix = Date.distantPast
     var hint2 = false
     var manualZoom = false
+    var anchorRel: CGPoint?
     var moving: CGPoint?
     var tracked: NRect?
     var zoomedIn = false
@@ -131,6 +134,12 @@ final class AppModel {
     var steadying = false
     var steadyProgress = 0.0
     var toastActionLabel = "Undo"
+    // subject chosen by tapping
+    var chosen: ChosenSubject?
+    var chosenBox: NRect?
+    var chosenPerson: PersonInfo?
+    @ObservationIgnored private var lastChosenBox: NRect?
+    @ObservationIgnored private var trackingSubject = false
     @ObservationIgnored private var rotRate = 0.0
     @ObservationIgnored private var nightScore = 0.0
     @ObservationIgnored private var lastNightAdvice = Date.distantPast
@@ -285,6 +294,7 @@ final class AppModel {
     private func visionUpdate(_ s: VisionSnapshot) {
         snap = s
         let now = Date()
+        followChosenPerson(s)
         updateNight(s)
         if mode == .live || mode == .distance { autoPick(s, now) }
         switch mode {
@@ -293,6 +303,90 @@ final class AppModel {
         case .guide: guideTick(now)
         default: break
         }
+    }
+
+    // MARK: chosen subject
+
+    /// The subject the coach works with: the one you tapped, otherwise Alpha's own pick.
+    var coachSubject: Subject? {
+        switch chosen {
+        case .person:
+            guard let p = chosenPerson else { return nil }
+            return Subject(kind: .person, box: p.box, label: "person", head: p.head, chosen: true)
+        case .object:
+            guard let b = chosenBox else { return nil }
+            return Subject(kind: .object, box: b, label: "your subject", chosen: true)
+        case nil:
+            return snap.mainSubject
+        }
+    }
+
+    /// The person the coach measures distance to.
+    var coachPerson: PersonInfo? {
+        switch chosen {
+        case .person: return chosenPerson
+        case .object: return nil
+        case nil: return snap.person
+        }
+    }
+
+    private func followChosenPerson(_ s: VisionSnapshot) {
+        guard chosen == .person, let prev = chosenPerson?.box ?? lastChosenBox else { return }
+        let match = s.persons.max(by: { prev.iou($0.box) < prev.iou($1.box) })
+        let near = s.persons.min(by: { hypot($0.box.cx - prev.cx, $0.box.cy - prev.cy) < hypot($1.box.cx - prev.cx, $1.box.cy - prev.cy) })
+        var found: PersonInfo?
+        if let m = match, prev.iou(m.box) > 0.1 { found = m }
+        else if let n = near, hypot(n.box.cx - prev.cx, n.box.cy - prev.cy) < 0.15 { found = n }
+        guard var f = found else { chosenPerson = nil; chosenBox = nil; return }
+        if let old = chosenPerson {
+            let a = 0.5, o = old.box, n = f.box
+            f.box = NRect(x: o.x + (n.x - o.x) * a, y: o.y + (n.y - o.y) * a, w: o.w + (n.w - o.w) * a, h: o.h + (n.h - o.h) * a)
+            if let od = old.distance, let nd = f.distance { f.distance = od + (nd - od) * 0.3 }
+        }
+        chosenPerson = f
+        chosenBox = f.box
+        lastChosenBox = f.box
+    }
+
+    /// Tap on the viewfinder (normalised point) to choose the subject; tap it again to clear.
+    func selectSubject(at p: CGPoint) {
+        guard mode == .live || mode == .distance else { return }
+        if let b = chosenBox, b.contains(p, pad: 0.02) { clearSubject(); return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        if let person = snap.persons.filter({ $0.box.contains(p, pad: 0.03) }).min(by: { $0.box.w * $0.box.h < $1.box.w * $1.box.h }) {
+            if trackingSubject { track(nil); trackingSubject = false }
+            chosen = .person
+            chosenPerson = person
+            chosenBox = person.box
+            lastChosenBox = person.box
+            show(toast: "Got it. I'll compose around this person. Tap them again to clear.")
+        } else {
+            var box = NRect(x: p.x - 0.15, y: p.y - 0.15, w: 0.3, h: 0.3)
+            if let sal = snap.salient, sal.contains(p), sal.w < 0.8, sal.h < 0.8 { box = sal }
+            box = NRect(x: max(0, box.x), y: max(0, box.y), w: min(box.w, 1 - max(0, box.x)), h: min(box.h, 1 - max(0, box.y)))
+            chosen = .object
+            chosenPerson = nil
+            chosenBox = box
+            lastChosenBox = box
+            trackingSubject = true
+            track(box)
+            show(toast: "Got it. I'll compose around what you tapped. Tap it again to clear.")
+        }
+        autoStarted = false
+        holdSince = nil
+    }
+
+    private func stopRegionTracking() {
+        if !trackingSubject { track(nil) }
+    }
+
+    func clearSubject() {
+        if trackingSubject { track(nil); trackingSubject = false }
+        chosen = nil
+        chosenBox = nil
+        chosenPerson = nil
+        lastChosenBox = nil
+        if mode == .live || mode == .distance { show(toast: "Subject cleared. I'll pick the subject myself.") }
     }
 
     // MARK: night
@@ -314,7 +408,7 @@ final class AppModel {
     }
 
     private var closePortrait: Bool {
-        snap.category == .portrait && (snap.person?.distance ?? 9) < 3.5
+        (snap.category == .portrait || chosen == .person) && (coachPerson?.distance ?? 9) < 3.5
     }
 
     /// What the flash will actually do. In Auto, Alpha keeps it off for night scenes without a close person so lights glow.
@@ -414,7 +508,7 @@ final class AppModel {
         guard mode != .live else { return }
         whyTask?.cancel()
         planTask?.cancel()
-        track(nil)
+        stopRegionTracking()
         plan = nil
         guide = nil
         locked = false
@@ -432,7 +526,7 @@ final class AppModel {
     func exitCoach() {
         planTask?.cancel()
         whyTask?.cancel()
-        track(nil)
+        stopRegionTracking()
         mode = .live
         plan = nil
         guide = nil
@@ -447,13 +541,13 @@ final class AppModel {
         guard now.timeIntervalSince(lastCard) > 0.3 else { return }
         lastCard = now
         var c = DistanceCardState()
-        if snap.person == nil {
+        if coachSubject == nil {
             if noSubjectSince == nil { noSubjectSince = now }
             if let t = noSubjectSince, now.timeIntervalSince(t) > 1.2 { autoStarted = false }
         } else {
             noSubjectSince = nil
         }
-        if snap.category == .portrait, let p = snap.person, let d = p.distance, position == .back {
+        if snap.category == .portrait || chosen == .person, let p = coachPerson, let d = p.distance, position == .back {
             c.meter = min(1, max(0, (d - 0.8) / 4.2))
             distHist = distHist.filter { now.timeIntervalSince($0.t) < 1.1 }
             distHist.append((now, d, p.box.cx))
@@ -483,10 +577,16 @@ final class AppModel {
                 c.tag = "Closer"; c.tagStyle = 2; c.showSkip = true
             }
         } else {
-            let sub = snap.mainSubject
-            c.title = snap.category == .portrait ? "Subject found" : "\(snap.category.label) scene"
-            c.sub = sub != nil && sub!.kind == .object ? "I can see your subject. Hold steady and I'll plan the best framings." : "Hold steady and I'll plan the best framings."
-            c.tag = snap.category.label; c.tagStyle = 0
+            let sub = coachSubject
+            if chosen != nil {
+                c.title = sub == nil ? "Looking for your subject…" : "Your subject is set"
+                c.sub = sub == nil ? "Point the camera back at what you tapped." : "Hold steady and I'll plan framings around it."
+                c.tag = "Your pick"; c.tagStyle = 1
+            } else {
+                c.title = snap.category == .portrait ? "Subject found" : "\(snap.category.label) scene"
+                c.sub = sub != nil && sub!.kind == .object ? "I can see your subject. Tap anything to choose a different one." : "Hold steady and I'll plan the best framings. Tap to choose a subject."
+                c.tag = snap.category.label; c.tagStyle = 0
+            }
         }
         card = c
     }
@@ -499,12 +599,25 @@ final class AppModel {
         plan = nil
         scanEdges = snap.edges.isEmpty ? (0..<120).map { _ in CGPoint(x: Double.random(in: 0...1), y: Double.random(in: 0...1)) } : snap.edges
         show(toast: "Analysing the composition. Hold the phone steady…")
-        var summary = snap.summary()
+        var planSnap = snap
+        if chosen == .person, let p = chosenPerson {
+            planSnap.person = p
+            if p.box.h > 0.16 { planSnap.category = .portrait }
+        } else if chosen == .object, let b = chosenBox {
+            planSnap.person = nil
+            planSnap.salient = b
+            if planSnap.category == .portrait { planSnap.category = .object }
+        }
+        var summary = planSnap.summary()
+        if chosen != nil, let b = chosenBox {
+            summary["user_selected_subject"] = ["kind": chosen == .person ? "person" : "object",
+                                                "box": ["x": b.x, "y": b.y, "w": b.w, "h": b.h]] as [String: Any]
+        }
         summary["night"] = night
         summary["flash"] = flash.rawValue
         summary["flash_will_fire"] = flashWillFire
-        let fallbackSnap = snap
-        snapSubject = snap.mainSubject
+        let fallbackSnap = planSnap
+        snapSubject = coachSubject
         snapZoom = zoom
         requestSnapshot { [weak self] cg in
             guard let self, self.mode == .scan else { return }
@@ -560,10 +673,12 @@ final class AppModel {
         guard plan != nil else { return }
         let crop = option.crop
         var g = GuideState(option: option, crop: crop, snapZoom: snapZoom,
-                           targetZoom: min(Double(camera.maxDisplayZoom), max(1, snapZoom / crop.w)))
+                           targetZoom: snapToLens(min(Double(camera.maxDisplayZoom), max(1, snapZoom / crop.w))))
         if let s0 = snapSubject {
             g.subjectKind = s0.kind
-            g.target = CGPoint(x: (s0.box.cx - crop.x) / crop.w, y: (s0.box.cy - crop.y) / crop.h)
+            let a = s0.anchor
+            if s0.head != nil { g.anchorRel = CGPoint(x: (a.x - s0.box.x) / max(0.01, s0.box.w), y: (a.y - s0.box.y) / max(0.01, s0.box.h)) }
+            g.target = CGPoint(x: (a.x - crop.x) / crop.w, y: (a.y - crop.y) / crop.h)
             g.targetSize = (s0.kind == .person ? s0.box.h : max(s0.box.w, s0.box.h)) / crop.h
         } else {
             g.regionMode = true
@@ -578,7 +693,24 @@ final class AppModel {
         show(toast: option.tip.isEmpty ? how : "\(option.tip) \(how)")
     }
 
+    /// Prefer real lens zooms (1×, 2×, telephoto) when the plan is close to one: sharper photos.
+    private func snapToLens(_ z: Double) -> Double {
+        for stop in zoomChips where stop >= 1 {
+            if abs(z - stop) / stop < 0.12 { return stop }
+        }
+        return z
+    }
+
     private func trackedUpdate(_ r: NRect, _ conf: Double) {
+        if trackingSubject {
+            if conf > 0.25 {
+                chosenBox = r
+                lastChosenBox = r
+            } else {
+                chosenBox = nil
+            }
+            return
+        }
         guard mode == .guide, var g = guide, g.regionMode, !g.zoomedIn else { return }
         g.tracked = conf > 0.3 ? r : nil
         guide = g
@@ -612,21 +744,27 @@ final class AppModel {
                 if d < 0.06 {
                     g.zoomedIn = true
                     track(nil)
-                    let z = min(Double(camera.maxDisplayZoom), max(1, zoom / max(r.w, 1.0 / 3.0)))
+                    let z = snapToLens(min(Double(camera.maxDisplayZoom), max(1, zoom / max(r.w * AppSettings.framingRoom, 1 / AppSettings.maxComposeZoom))))
                     zoom = z
                     camera.setZoom(CGFloat(z), ramp: true)
                 }
             } else {
                 g.moving = nil
             }
-        } else if let sub = snap.mainSubject, sub.kind == g.subjectKind {
-            g.moving = CGPoint(x: sub.box.cx, y: sub.box.cy)
-            d = hypot(sub.box.cx - g.target.x, (sub.box.cy - g.target.y) * 4 / 3)
+        } else if let sub = coachSubject, sub.kind == g.subjectKind {
+            var a = CGPoint(x: sub.box.cx, y: sub.box.cy)
+            if let rel = g.anchorRel { a = sub.head ?? CGPoint(x: sub.box.x + rel.x * sub.box.w, y: sub.box.y + rel.y * sub.box.h) }
+            g.moving = a
+            d = hypot(a.x - g.target.x, (a.y - g.target.y) * 4 / 3)
             let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
-            if !g.manualZoom, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.6, size > 0.02 {
+            let clipped = sub.box.y < 0.01 || sub.box.y + sub.box.h > 0.99 || sub.box.x < 0.01 || sub.box.x + sub.box.w > 0.99
+            if !g.manualZoom, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.7, size > 0.02 {
                 let ratio = g.targetSize / size
-                if abs(ratio - 1) > 0.1 {
-                    let z = min(g.targetZoom * 1.25, max(g.targetZoom * 0.8, zoom * pow(ratio, 0.5)))
+                var z = zoom
+                if clipped && ratio < 1 { z = zoom * 0.92 }                 // subject cut off: back out
+                else if abs(ratio - 1) > 0.12 { z = zoom * pow(ratio, 0.5) }
+                z = min(g.targetZoom * 1.1, max(max(1, g.targetZoom * 0.75), z))
+                if abs(z - zoom) > 0.03 {
                     zoom = z
                     camera.setZoom(CGFloat(z), ramp: true)
                     g.lastZoomFix = now
@@ -692,7 +830,7 @@ final class AppModel {
         guard plan != nil else { return }
         unlockSince = nil
         locked = false
-        track(nil)
+        stopRegionTracking()
         guide = nil
         showOptions()
     }

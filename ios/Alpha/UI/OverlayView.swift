@@ -35,11 +35,12 @@ struct OverlayView: View {
             }
 
             switch model.mode {
-            case .distance:
-                if let sub = model.snap.mainSubject {
+            case .live, .distance:
+                if let sub = model.coachSubject, model.mode == .distance || sub.chosen {
                     let r = sub.box.cg(in: size)
-                    brackets(ctx, r)
-                    pill(ctx, at: CGPoint(x: r.midX, y: max(14, r.minY - 14)), text: sub.kind == .person ? "Subject" : "Subject", size: size)
+                    brackets(ctx, r, color: sub.chosen ? .cyan : .yellow)
+                    pill(ctx, at: CGPoint(x: r.midX, y: max(14, r.minY - 14)), text: sub.chosen ? "Your subject" : "Subject", size: size,
+                         bg: sub.chosen ? .cyan : .yellow)
                 }
             case .scan:
                 for (i, e) in model.scanEdges.enumerated() {
@@ -79,20 +80,18 @@ struct OverlayView: View {
                 }
                 let hint = model.tiltHint
                 if !hint.isEmpty { pill(ctx, at: CGPoint(x: W / 2, y: H - 70), text: hint, size: size, bg: .black.opacity(0.6), fg: .white) }
-            default:
-                break
             }
         }
     }
 
-    private func brackets(_ ctx: GraphicsContext, _ r: CGRect) {
+    private func brackets(_ ctx: GraphicsContext, _ r: CGRect, color: Color = .yellow) {
         let L = min(22, r.width / 3, r.height / 3)
         var p = Path()
         p.move(to: CGPoint(x: r.minX, y: r.minY + L)); p.addLine(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX + L, y: r.minY))
         p.move(to: CGPoint(x: r.maxX - L, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY + L))
         p.move(to: CGPoint(x: r.maxX, y: r.maxY - L)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY)); p.addLine(to: CGPoint(x: r.maxX - L, y: r.maxY))
         p.move(to: CGPoint(x: r.minX + L, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY - L))
-        ctx.stroke(p, with: .color(.yellow), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
     }
 
     private func pill(_ ctx: GraphicsContext, at c: CGPoint, text: String, size: CGSize, bg: Color = .yellow, fg: Color = Color(red: 0.17, green: 0.13, blue: 0)) {

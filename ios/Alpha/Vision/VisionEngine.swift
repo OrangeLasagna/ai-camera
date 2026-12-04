@@ -19,7 +19,9 @@ final class VisionEngine {
         var snap = last
         let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up, options: [:])
         let pose = VNDetectHumanBodyPoseRequest()
-        var requests: [VNRequest] = [pose]
+        let humans = VNDetectHumanRectanglesRequest()
+        humans.upperBodyOnly = false
+        var requests: [VNRequest] = [pose, humans]
         let doSaliency = frame % 3 == 0
         let doSlow = frame % 8 == 1
         let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
@@ -29,8 +31,9 @@ final class VisionEngine {
         if doSlow { requests.append(classify); requests.append(horizon) }
         try? handler.perform(requests)
 
-        let people = (pose.results ?? []).compactMap { Self.person(from: $0, longSideFOV: longSideFOV) }
+        let people = Self.refine((pose.results ?? []).compactMap { Self.person(from: $0, longSideFOV: longSideFOV) }, humans.results ?? [])
         snap.people = people.count
+        snap.persons = people
         if var best = people.max(by: { $0.box.w * $0.box.h < $1.box.w * $1.box.h }) {
             if let s = smoothBox {
                 let a = 0.45
@@ -67,13 +70,16 @@ final class VisionEngine {
         var snap = VisionSnapshot()
         let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
         let pose = VNDetectHumanBodyPoseRequest()
+        let humans = VNDetectHumanRectanglesRequest()
+        humans.upperBodyOnly = false
         let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
         let classify = VNClassifyImageRequest()
         let horizon = VNDetectHorizonRequest()
-        try? handler.perform([pose, saliency, classify, horizon])
+        try? handler.perform([pose, humans, saliency, classify, horizon])
         let aspect = Double(cg.width) / Double(max(1, cg.height))
-        let people = (pose.results ?? []).compactMap { Self.person(from: $0, longSideFOV: 70, aspect: aspect) }
+        let people = Self.refine((pose.results ?? []).compactMap { Self.person(from: $0, longSideFOV: 70, aspect: aspect) }, humans.results ?? [])
         snap.people = people.count
+        snap.persons = people
         snap.person = people.max(by: { $0.box.w * $0.box.h < $1.box.w * $1.box.h })
         snap.salient = Self.salientBox(saliency)
         snap.labels = Self.labels(classify)
@@ -84,6 +90,24 @@ final class VisionEngine {
     }
 
     // MARK: helpers
+
+    /// Joints sit inside the body (no hair, clothes or shoes), so widen each skeleton box with the
+    /// full-body person rectangle that overlaps it.
+    private static func refine(_ people: [PersonInfo], _ rects: [VNHumanObservation]) -> [PersonInfo] {
+        let boxes = rects.map { r -> NRect in
+            let b = r.boundingBox
+            return NRect(x: b.minX, y: 1 - b.maxY, w: b.width, h: b.height)
+        }
+        return people.map { p in
+            var q = p
+            if let best = boxes.max(by: { p.box.iou($0) < p.box.iou($1) }), p.box.iou(best) > 0.25 {
+                let x0 = min(p.box.x, best.x), y0 = min(p.box.y, best.y)
+                let x1 = max(p.box.x + p.box.w, best.x + best.w), y1 = max(p.box.y + p.box.h, best.y + best.h)
+                q.box = NRect(x: max(0, x0), y: max(0, y0), w: min(1, x1) - max(0, x0), h: min(1, y1) - max(0, y0))
+            }
+            return q
+        }
+    }
 
     private static func person(from obs: VNHumanBodyPoseObservation, longSideFOV: Double, aspect: Double = 0.75) -> PersonInfo? {
         guard let pts = try? obs.recognizedPoints(.all) else { return nil }
@@ -121,7 +145,8 @@ final class VisionEngine {
         if let nk = neck, let root = p(.root) { dist = 0.5 * fh / max(0.01, len(nk, root)) }
         else if let le = p(.leftEye), let re = p(.rightEye) { dist = 0.063 * fh / max(0.004, len(le, re)) }
 
-        return PersonInfo(box: NRect(x: x0, y: y0, w: x1 - x0, h: y1 - y0), cut: cut, facing: facing, distance: dist, feet: feet)
+        let head = p(.nose) ?? neck
+        return PersonInfo(box: NRect(x: x0, y: y0, w: x1 - x0, h: y1 - y0), head: head, cut: cut, facing: facing, distance: dist, feet: feet)
     }
 
     private static func salientBox(_ req: VNGenerateAttentionBasedSaliencyImageRequest) -> NRect? {

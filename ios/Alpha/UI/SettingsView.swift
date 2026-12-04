@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var modelId = AppSettings.model
     @State private var cap = String(format: "%.2f", AppSettings.cap)
     @State private var photoMP = AppSettings.photoMP
+    @State private var framing = AppSettings.framing
     @State private var heif = AppSettings.heif
     @State private var keepOriginal = AppSettings.keepOriginal
     @State private var watermark = AppSettings.watermark
@@ -44,6 +45,15 @@ struct SettingsView: View {
                         .tint(spend.usd >= AppSettings.cap ? .orange : .green)
                 } header: { Text("Spend guard") } footer: { Text("Alpha stops calling Claude at the cap and uses free on-device suggestions instead.") }
 
+                Section {
+                    Picker("Framing style", selection: $framing) {
+                        Text("Wide · more scene (max 2×)").tag("wide")
+                        Text("Balanced (max 2.5×)").tag("balanced")
+                        Text("Tight · closer (max 3×)").tag("tight")
+                    }
+                    .onChange(of: framing) { _, v in AppSettings.framing = v }
+                } header: { Text("Composition") } footer: { Text("How much room Alpha leaves around your subject, and how far it may zoom in when composing. Tap anything in the viewfinder to make it your subject.") }
+
                 Section("Photos") {
                     Picker("Photo size", selection: $photoMP) {
                         Text("12 MP").tag(12); Text("24 MP").tag(24); Text("48 MP").tag(48)
@@ -56,7 +66,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Text("Press the Camera Control button or a volume button to take a photo. Slide on Camera Control to zoom.")
+                    Text("Tap a person or object in the viewfinder to make it your subject; tap it again to clear. Press the Camera Control button or a volume button to take a photo, and slide on Camera Control to zoom.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } header: { Text("Tips") }
             }

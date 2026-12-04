@@ -63,6 +63,8 @@ enum BodyCut: String { case fullBody = "full_body", threeQuarter = "three_quarte
 
 struct PersonInfo {
     var box: NRect
+    /// Head point (nose, else neck) used as the composition anchor.
+    var head: CGPoint?
     var cut: BodyCut
     var facing: Facing
     var distance: Double?
@@ -83,11 +85,29 @@ struct Subject {
     var kind: Kind
     var box: NRect
     var label: String
+    var head: CGPoint? = nil
+    var chosen = false
+
+    /// Where composition places the subject: the head for people, the centre for objects.
+    var anchor: CGPoint { head ?? CGPoint(x: box.cx, y: box.cy) }
+}
+
+extension NRect {
+    func contains(_ p: CGPoint, pad: Double = 0) -> Bool {
+        p.x >= x - pad && p.x <= x + w + pad && p.y >= y - pad && p.y <= y + h + pad
+    }
+    func iou(_ o: NRect) -> Double {
+        let ix = max(0, min(x + w, o.x + o.w) - max(x, o.x)), iy = max(0, min(y + h, o.y + o.h) - max(y, o.y))
+        let inter = ix * iy
+        let uni = w * h + o.w * o.h - inter
+        return uni > 0 ? inter / uni : 0
+    }
 }
 
 /// Everything the on-device vision pass knows about one frame.
 struct VisionSnapshot {
     var person: PersonInfo?
+    var persons: [PersonInfo] = []
     var people = 0
     var salient: NRect?
     var labels: [String] = []
@@ -97,7 +117,7 @@ struct VisionSnapshot {
     var edges: [CGPoint] = []
 
     var mainSubject: Subject? {
-        if let p = person { return Subject(kind: .person, box: p.box, label: "person") }
+        if let p = person { return Subject(kind: .person, box: p.box, label: "person", head: p.head) }
         if let s = salient { return Subject(kind: .object, box: s, label: labels.first ?? "subject") }
         return nil
     }
