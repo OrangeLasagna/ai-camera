@@ -1,0 +1,139 @@
+import Foundation
+import SwiftUI
+
+struct FilterParams {
+    var exp = 0.0, con = 1.0, sat = 1.0, vib = 0.0, temp = 0.0, tint = 0.0, fade = 0.0, hi = 0.0, sh = 0.0
+    var curve = 0.0, mono = 0.0, monoW = SIMD3<Double>(0.3, 0.59, 0.11)
+    var grain = 0.0, chroma = 0.0, vig = 0.0, glow = 0.0, glowTh = 0.7, hal = 0.0
+    var split = 0.0, shCol = SIMD3<Double>(0, 0, 0), hiCol = SIMD3<Double>(0, 0, 0)
+    var mix: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+}
+
+struct AlphaFilter: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let family: String
+    let look: String
+    let swatch: (Color, Color)
+    let p: FilterParams
+
+    static func == (a: AlphaFilter, b: AlphaFilter) -> Bool { a.id == b.id }
+}
+
+private func hex(_ v: UInt32) -> Color {
+    Color(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
+}
+
+enum FilterLibrary {
+    static let families: [(id: String, name: String)] = [("all", "All"), ("ccd", "CCD"), ("film", "Film"), ("street", "Street"), ("clean", "Clean")]
+
+    static let all: [AlphaFilter] = {
+        func f(_ id: String, _ name: String, _ fam: String, _ a: UInt32, _ b: UInt32, _ look: String, _ build: (inout FilterParams) -> Void) -> AlphaFilter {
+            var p = FilterParams()
+            build(&p)
+            return AlphaFilter(id: id, name: name, family: fam, look: look, swatch: (hex(a), hex(b)), p: p)
+        }
+        return [
+            f("original", "Original", "clean", 0x8a8a8a, 0xd9d9d9, "no filter") { _ in },
+            f("ccd_glow", "CCD Glow", "ccd", 0x9fb6d9, 0xf1d9e6,
+              "cool retro digicam: soft highlight glow, gentle magenta, fine digital noise; flattering on faces and the go-to for daytime portraits") {
+                $0.exp = 0.1; $0.con = 1.04; $0.sat = 0.92; $0.vib = 0.1; $0.temp = -0.35; $0.tint = 0.22; $0.fade = 0.04; $0.hi = 0.3; $0.sh = 0.1
+                $0.glow = 0.38; $0.glowTh = 0.6; $0.grain = 0.025; $0.chroma = 0.03; $0.vig = 0.1; $0.split = 0.6
+                $0.shCol = [-0.01, 0, 0.03]; $0.hiCol = [0.03, 0, 0.02]
+            },
+            f("ccd_sunset", "CCD Sunset", "ccd", 0xf2a65a, 0xf6dcc0,
+              "warm 2000s digicam: golden cast, warm glow around highlights, light noise; great for golden hour and nostalgic street portraits") {
+                $0.exp = 0.05; $0.con = 1.1; $0.sat = 1.05; $0.temp = 0.35; $0.tint = 0.1; $0.fade = 0.03; $0.hi = 0.2
+                $0.glow = 0.28; $0.glowTh = 0.6; $0.hal = 0.5; $0.grain = 0.03; $0.chroma = 0.04; $0.vig = 0.15
+            },
+            f("phone_2013", "Phone 2013", "ccd", 0x7d8f86, 0xe9e2d2,
+              "early-2010s smartphone: soft light, faint colour grain, slightly washed greenish tones; quiet and nostalgic, made for moody window-light portraits and cafés") {
+                $0.exp = 0.04; $0.con = 0.9; $0.sat = 0.9; $0.temp = 0.08; $0.tint = -0.06; $0.fade = 0.07; $0.hi = 0.25; $0.sh = -0.02
+                $0.glow = 0.2; $0.glowTh = 0.65; $0.grain = 0.03; $0.chroma = 0.05; $0.vig = 0.12; $0.split = 0.6
+                $0.shCol = [0, 0.015, 0.01]; $0.hiCol = [0.025, 0.02, 0]; $0.mix = [0.97, 0.03, 0, 0.02, 0.96, 0.02, 0, 0.04, 0.96]
+            },
+            f("film_portrait", "Portrait 400", "film", 0xe3b48f, 0xf4e7d6,
+              "portrait colour negative film: creamy skin tones, soft contrast, warm highlights, fine grain") {
+                $0.exp = 0.05; $0.con = 0.95; $0.sat = 0.88; $0.vib = 0.15; $0.temp = 0.15; $0.tint = 0.05; $0.fade = 0.05; $0.hi = 0.25; $0.sh = 0.15
+                $0.split = 0.5; $0.shCol = [0, 0.01, 0.02]; $0.hiCol = [0.03, 0.015, -0.01]; $0.grain = 0.05
+                $0.mix = [1.02, -0.01, -0.01, 0, 1, 0, -0.02, 0.02, 1]
+            },
+            f("film_fresh", "Fresh 400", "film", 0x8fc2b0, 0xeef3e6,
+              "airy pastel film: cyan-green shadows, soft pastel highlights, low contrast; lovely with greenery and overcast days") {
+                $0.exp = 0.08; $0.con = 0.94; $0.sat = 0.9; $0.temp = -0.1; $0.tint = -0.08; $0.fade = 0.06; $0.hi = 0.2
+                $0.split = 0.7; $0.shCol = [-0.02, 0.02, 0.03]; $0.hiCol = [0.02, 0.01, 0]; $0.grain = 0.05
+            },
+            f("film_gold", "Gold 200", "film", 0xe9b83c, 0xf7e2a6,
+              "sunny consumer film: warm golden saturation, punchy reds and yellows, visible grain; great for food and sunny travel") {
+                $0.con = 1.08; $0.sat = 1.12; $0.vib = 0.1; $0.temp = 0.3; $0.fade = 0.03
+                $0.split = 0.6; $0.shCol = [0.01, 0, -0.01]; $0.hiCol = [0.04, 0.02, -0.02]; $0.grain = 0.06; $0.vig = 0.12
+            },
+            f("film_tungsten", "Cine 800T", "film", 0x3f6fa3, 0xe0614b,
+              "tungsten cinema film: cool teal night tones, red halation around lights, heavier grain; made for night, neon and dim interiors") {
+                $0.con = 1.05; $0.sat = 0.95; $0.temp = -0.45; $0.tint = 0.05; $0.fade = 0.04; $0.glow = 0.32; $0.glowTh = 0.7; $0.hal = 1
+                $0.split = 0.8; $0.shCol = [-0.02, 0.01, 0.04]; $0.hiCol = [0.03, 0.01, -0.02]; $0.grain = 0.07
+            },
+            f("street_pos", "Street Positive", "street", 0xc8372d, 0x1f3f6e,
+              "compact street camera positive film: deep contrast, rich saturated colour, dark vignette") {
+                $0.con = 1.22; $0.sat = 1.18; $0.vib = 0.1; $0.curve = 0.4; $0.temp = 0.05; $0.sh = -0.05; $0.hi = 0.15; $0.vig = 0.25; $0.grain = 0.04
+                $0.split = 0.4; $0.shCol = [0, 0, 0.02]; $0.hiCol = [0.02, 0.01, 0]
+            },
+            f("street_mono", "Street Mono", "street", 0x111111, 0xe8e8e8,
+              "high-contrast black and white: hard blacks, gritty grain; for graphic light, shadows and architecture") {
+                $0.mono = 1; $0.monoW = [0.42, 0.48, 0.1]; $0.con = 1.32; $0.curve = 0.5; $0.grain = 0.09; $0.vig = 0.3
+            },
+            f("clean_natural", "Natural", "clean", 0x9cc0e6, 0xf4efe6, "true-to-life: slight clarity, protected highlights, gentle vibrance") {
+                $0.exp = 0.03; $0.con = 1.03; $0.sat = 1.02; $0.vib = 0.12; $0.hi = 0.2; $0.sh = 0.1
+            },
+            f("clean_haze", "Blue Haze", "clean", 0xa9c6e8, 0xf2f6fb,
+              "bright airy daily look: cool clean whites, soft contrast, faint glow; good for bright portraits, beaches and minimal interiors") {
+                $0.exp = 0.12; $0.con = 0.92; $0.sat = 0.86; $0.temp = -0.2; $0.fade = 0.07; $0.hi = 0.3; $0.glow = 0.12; $0.glowTh = 0.75
+                $0.split = 0.6; $0.shCol = [-0.01, 0, 0.03]; $0.hiCol = [0, 0.01, 0.02]
+            },
+            f("clean_cafe", "Café Warm", "clean", 0xc98a4b, 0xf3e2cc,
+              "warm appetising look: cosy warmth, lifted shadows, richer colour; for food, coffee and café interiors") {
+                $0.exp = 0.06; $0.con = 1.05; $0.sat = 1.08; $0.vib = 0.2; $0.temp = 0.25; $0.tint = 0.03; $0.sh = 0.15; $0.hi = 0.15; $0.vig = 0.1; $0.fade = 0.02
+            },
+            f("clean_crisp", "Crisp Air", "clean", 0x3e8ed0, 0xd8ecf7,
+              "crisp landscape look: clear blue skies, recovered highlights, open shadows, strong vibrance") {
+                $0.con = 1.12; $0.sat = 1.08; $0.vib = 0.3; $0.temp = -0.05; $0.hi = 0.35; $0.sh = 0.2; $0.curve = 0.2; $0.vig = 0.05
+            },
+        ]
+    }()
+
+    static func byId(_ id: String) -> AlphaFilter { all.first { $0.id == id } ?? all[0] }
+
+    /// On-device filter choice from scene category and light.
+    static func pick(category: SceneCategory, stats s: SceneStats) -> (id: String, strength: Double, why: String) {
+        let night = s.luma < 0.24, warm = s.warmth > 0.05, cool = s.warmth < -0.02
+        let flat = s.contrast < 0.45, bright = s.luma > 0.58, green = s.green > 0.04
+        let what = category.subjectWord
+        let light = night ? "low light" : warm ? "warm light" : bright ? "bright light" : flat ? "soft, flat light" : "this light"
+        switch category {
+        case _ where night:
+            if category == .food { return ("clean_cafe", 0.85, "Warm, cosy tones keep \(what) appetising in \(light).") }
+            return ("film_tungsten", 0.85, "Cinematic teal tones and glowing lights suit \(what) in \(light).")
+        case .portrait, .pet:
+            if s.luma < 0.38 { return ("phone_2013", 0.85, "Soft light and faint colour grain give \(what) a quiet, old-phone feel.") }
+            if warm && s.luma > 0.45 { return ("film_portrait", 0.85, "Creamy skin tones and soft contrast flatter \(what) in \(light).") }
+            if green { return ("film_fresh", 0.85, "Pastel greens and soft shadows give \(what) an airy film feel.") }
+            if s.luma > 0.7 { return ("clean_haze", 0.85, "A clean, airy look keeps \(what) fresh in \(light).") }
+            return ("ccd_glow", 0.85, "A soft glow for \(what), keeping detail with a retro digicam feel.")
+        case .food:
+            return bright ? ("film_gold", 0.85, "Golden film colour makes \(what) look sunny and rich.")
+                : ("clean_cafe", 0.85, "Warmth and lifted shadows make \(what) look inviting.")
+        case .landscape:
+            if warm { return ("film_gold", 0.85, "Golden film tones enrich \(what) in \(light).") }
+            if flat { return ("film_fresh", 0.85, "Soft pastel film colour suits \(what) in \(light).") }
+            return ("clean_crisp", 0.85, "Clear skies and open shadows bring out \(what).")
+        case .architecture, .street:
+            if s.sat < 0.18 && !flat { return ("street_mono", 0.85, "Hard black-and-white contrast makes the lines of \(what) graphic.") }
+            return ("street_pos", 0.85, "Deep contrast and rich colour give \(what) a punchy street look.")
+        case .interior:
+            return warm ? ("clean_cafe", 0.85, "A warm, cosy look suits \(what).") : ("clean_haze", 0.85, "A bright, clean look suits \(what).")
+        default:
+            return cool ? ("clean_haze", 0.85, "A clean, airy look suits \(what) in \(light).")
+                : ("clean_natural", 0.85, "A clean, true-to-life look suits \(what) in \(light).")
+        }
+    }
+}

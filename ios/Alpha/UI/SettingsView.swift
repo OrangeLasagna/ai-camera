@@ -1,0 +1,81 @@
+import SwiftUI
+
+struct SettingsView: View {
+    let model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = AppSettings.apiKey
+    @State private var modelId = AppSettings.model
+    @State private var cap = String(format: "%.2f", AppSettings.cap)
+    @State private var photoMP = AppSettings.photoMP
+    @State private var heif = AppSettings.heif
+    @State private var keepOriginal = AppSettings.keepOriginal
+    @State private var watermark = AppSettings.watermark
+    @State private var testResult = ""
+    @State private var testing = false
+    @State private var spend = Spend.thisMonth
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("sk-ant-…", text: $key)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .onChange(of: key) { _, v in AppSettings.apiKey = v }
+                    HStack {
+                        Button(testing ? "Testing…" : "Test key") { test() }.disabled(testing || key.isEmpty)
+                        Spacer()
+                        Text(testResult).font(.footnote).foregroundStyle(testResult.hasPrefix("✓") ? .green : .orange)
+                    }
+                    Picker("Model", selection: $modelId) {
+                        ForEach(AppSettings.models, id: \.id) { Text($0.name).tag($0.id) }
+                    }
+                    .onChange(of: modelId) { _, v in AppSettings.model = v }
+                } header: { Text("Claude") } footer: { Text("Your key is stored in this iPhone's Keychain and only sent to Anthropic.") }
+
+                Section {
+                    HStack {
+                        Text("Monthly cap (US$)")
+                        Spacer()
+                        TextField("5.00", text: $cap).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 90)
+                            .onChange(of: cap) { _, v in if let d = Double(v) { AppSettings.cap = d } }
+                    }
+                    LabeledContent("This month", value: String(format: "US$%.3f · %d analyses", spend.usd, spend.calls))
+                    ProgressView(value: min(1, AppSettings.cap > 0 ? spend.usd / AppSettings.cap : 1))
+                        .tint(spend.usd >= AppSettings.cap ? .orange : .green)
+                } header: { Text("Spend guard") } footer: { Text("Alpha stops calling Claude at the cap and uses free on-device suggestions instead.") }
+
+                Section("Photos") {
+                    Picker("Photo size", selection: $photoMP) {
+                        Text("12 MP").tag(12); Text("24 MP").tag(24); Text("48 MP").tag(48)
+                    }
+                    .onChange(of: photoMP) { _, v in AppSettings.photoMP = v; model.camera.setPhotoSize() }
+                    Toggle("HEIF (smaller files)", isOn: $heif).onChange(of: heif) { _, v in AppSettings.heif = v }
+                    Toggle("Also save the unedited photo", isOn: $keepOriginal).onChange(of: keepOriginal) { _, v in AppSettings.keepOriginal = v }
+                    Toggle("\"Shot on Alpha\" watermark", isOn: $watermark).onChange(of: watermark) { _, v in AppSettings.watermark = v }
+                    LabeledContent("Current photo size", value: model.camera.photoSizeLabel)
+                }
+
+                Section {
+                    Text("Press the Camera Control button or a volume button to take a photo. Slide on Camera Control to zoom.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("Tips") }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { spend = Spend.thisMonth }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func test() {
+        testing = true
+        testResult = ""
+        Task { @MainActor in
+            do { try await Planner.testKey(); testResult = "✓ Key works" }
+            catch { testResult = "✗ \(error.localizedDescription)" }
+            testing = false
+            spend = Spend.thisMonth
+        }
+    }
+}

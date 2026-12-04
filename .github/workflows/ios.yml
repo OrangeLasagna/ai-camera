@@ -6,13 +6,42 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build (unsigned)
+        working-directory: ios
         run: |
-          xcodebuild -version
-          ls /Applications | grep -i xcode
-          brew --version | head -1
+          set -o pipefail
+          xcodebuild -project Alpha.xcodeproj -target Alpha -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|warning: unre|\*\* BUILD" || true
+          test -d build/Release-iphoneos/Alpha.app || { echo "::error::Build failed"; grep -E "error:" build.log | head -80; exit 1; }
+      - name: Package .ipa
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/Alpha.app Payload/
+          zip -qry Alpha.ipa Payload
+          ls -la Alpha.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Alpha-ipa
+          path: ios/Alpha.ipa
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-v1.0.${{ github.run_number }}"
+          gh release create "$TAG" ios/Alpha.ipa --title "Alpha for iPhone (build ${{ github.run_number }})" \
+            --notes "Install with Sideloadly: drag Alpha.ipa into Sideloadly and click Start. Commit ${GITHUB_SHA::7}."

@@ -1,0 +1,639 @@
+import SwiftUI
+import AVFoundation
+import CoreImage
+import CoreMotion
+import Photos
+import Vision
+import ImageIO
+
+enum CoachMode { case live, distance, scan, options, guide }
+
+struct DistanceCardState {
+    var title = "Looking for your subject…"
+    var sub = "Point the camera at what you want to shoot."
+    var tag = ""
+    var tagStyle = 0          // 0 info, 1 ok, 2 warn
+    var meter: Double?        // 0...1 position of the current distance
+    var showSkip = false
+}
+
+struct GuideState {
+    enum Phase { case show, aim }
+    var option: ShotOption
+    var crop: NRect
+    var snapZoom: Double
+    var targetZoom: Double
+    var subjectKind: Subject.Kind?
+    var target = CGPoint(x: 0.5, y: 0.5)
+    var targetSize = 0.5
+    var regionMode = false
+    var phase: Phase = .show
+    var started = Date()
+    var aimStarted = Date()
+    var lastZoomFix = Date.distantPast
+    var hint2 = false
+    var moving: CGPoint?
+    var tracked: NRect?
+    var zoomedIn = false
+}
+
+struct EditorSession: Identifiable {
+    enum Source { case capture, library }
+    let id = UUID()
+    var data: Data
+    var source: Source
+    var filterId: String
+    var amount: Double
+    var crop: NRect = .full
+    var plan: ShotPlan?
+    var why: String = ""
+}
+
+@Observable
+final class AppModel {
+    @ObservationIgnored let camera = CameraService()
+    @ObservationIgnored private let vision = VisionEngine()
+    @ObservationIgnored private let motion = CMMotionManager()
+    @ObservationIgnored private let lock = NSLock()
+    @ObservationIgnored private var frameFilter: (AlphaFilter, Double)?
+    @ObservationIgnored private var frameIndex = 0
+    @ObservationIgnored private var snapshotRequest: ((CGImage) -> Void)?
+    @ObservationIgnored weak var filterView: FilterMTKView?
+    @ObservationIgnored private var tracker: VNTrackObjectRequest?
+    @ObservationIgnored private var trackerCommand: NRect??
+    @ObservationIgnored private let sequence = VNSequenceRequestHandler()
+
+    // camera state
+    var started = false
+    var denied = false
+    var previewToken = 0
+    var position: AVCaptureDevice.Position = .back
+    var zoom: Double = 1
+    var zoomChips: [Double] = [1, 2]
+    var snap = VisionSnapshot()
+    var pitch = 0.0
+    var roll = 0.0
+    var hasMotion = false
+
+    // filters
+    var filterId = "clean_natural" { didSet { pushFilter() } }
+    var amount = 1.0 { didSet { pushFilter() } }
+    var family = "all"
+    var showStrip = false
+    var alphaPick: String?
+    @ObservationIgnored private var lastPick = Date.distantPast
+    var grid = AppSettings.grid { didSet { AppSettings.grid = grid } }
+
+    // coach
+    var mode: CoachMode = .live
+    var plan: ShotPlan?
+    var thumbs: [UUID: UIImage] = [:]
+    var guide: GuideState?
+    var locked = false
+    var card = DistanceCardState()
+    var toast: String?
+    var toastUndo: (() -> Void)?
+    var scanEdges: [CGPoint] = []
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var whyTask: Task<Void, Never>?
+    @ObservationIgnored private var distHist: [(t: Date, d: Double, cx: Double)] = []
+    @ObservationIgnored private var holdSince: Date?
+    @ObservationIgnored private var autoStarted = false
+    @ObservationIgnored private var lastCard = Date.distantPast
+    @ObservationIgnored private var snapImage: CGImage?
+    @ObservationIgnored private var snapSubject: Subject?
+    @ObservationIgnored private var snapZoom = 1.0
+    @ObservationIgnored private var planTask: Task<Void, Never>?
+    @ObservationIgnored private var prevFilter: (String, Double)?
+
+    // capture
+    var flash = false
+    var saving = false
+    var lastThumb: UIImage?
+    @ObservationIgnored var lastShot: EditorSession?
+    var editor: EditorSession?
+    var showSettings = false
+
+    var filter: AlphaFilter { FilterLibrary.byId(filterId) }
+
+    // MARK: start
+
+    func start() {
+        guard !started else { return }
+        AVCaptureDevice.requestAccess(for: .video) { ok in
+            DispatchQueue.main.async {
+                guard ok else { self.denied = true; return }
+                self.camera.onFrame = { [weak self] pb in self?.handleFrame(pb) }
+                self.camera.onSystemZoom = { [weak self] z in self?.zoom = Double(z) }
+                self.camera.onShutter = { [weak self] in self?.flashNow() }
+                self.camera.start(position: self.position) { ok in
+                    self.started = ok
+                    self.previewToken += 1
+                    self.zoom = 1
+                    self.refreshZoomChips()
+                }
+                self.startMotion()
+                self.pushFilter()
+            }
+        }
+    }
+
+    func appBecameActive() { if started { camera.resume() } }
+    func appWentBackground() { camera.stop() }
+
+    private func startMotion() {
+        guard motion.isDeviceMotionAvailable else { return }
+        motion.deviceMotionUpdateInterval = 1.0 / 20
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
+            guard let self, let g = m?.gravity else { return }
+            self.hasMotion = true
+            self.roll = atan2(g.x, -g.y) * 180 / .pi
+            self.pitch = asin(max(-1, min(1, g.z))) * 180 / .pi
+        }
+    }
+
+    func flipCamera() {
+        if mode != .live { exitCoach() }
+        position = position == .back ? .front : .back
+        camera.start(position: position) { ok in
+            self.started = ok
+            self.previewToken += 1
+            self.zoom = 1
+            self.refreshZoomChips()
+        }
+    }
+
+    private func refreshZoomChips() {
+        var chips: [Double] = []
+        if camera.minDisplayZoom <= 0.6 { chips.append(0.5) }
+        chips.append(1)
+        if camera.maxDisplayZoom >= 2 { chips.append(2) }
+        if let d = camera.device, d.isVirtualDevice, d.constituentDevices.contains(where: { $0.deviceType == .builtInTelephotoCamera }),
+           let last = d.virtualDeviceSwitchOverVideoZoomFactors.last {
+            let tele = (Double(truncating: last) / Double(camera.zoomBase) * 10).rounded() / 10
+            if tele > 2.5 { chips.append(tele) }
+            if tele * 2 <= Double(camera.maxDisplayZoom) { chips.append(tele * 2) }
+        }
+        zoomChips = chips
+    }
+
+    func setZoom(_ z: Double, ramp: Bool = true) {
+        guard mode != .guide else { return }
+        zoom = z
+        camera.setZoom(CGFloat(z), ramp: ramp)
+    }
+
+    // MARK: frames (video queue)
+
+    private func handleFrame(_ pb: CVPixelBuffer) {
+        frameIndex += 1
+        lock.lock()
+        let ff = frameFilter
+        let snapReq = snapshotRequest
+        snapshotRequest = nil
+        let cmd = trackerCommand
+        trackerCommand = nil
+        lock.unlock()
+
+        if let ff = ff, let view = filterView {
+            let out = FilterRenderer.shared.apply(ff.0, to: CIImage(cvPixelBuffer: pb), amount: ff.1, seed: Double(frameIndex % 50))
+            view.enqueue(out)
+        }
+
+        if let req = snapReq {
+            let img = CIImage(cvPixelBuffer: pb)
+            let s = 768 / img.extent.width
+            if let cg = FilterRenderer.shared.cgImage(img.transformed(by: CGAffineTransform(scaleX: s, y: s))) {
+                DispatchQueue.main.async { req(cg) }
+            }
+        }
+
+        if let c = cmd {
+            if let r = c {
+                let box = CGRect(x: max(0, r.x), y: max(0, 1 - r.y - r.h), width: min(1, r.w), height: min(1, r.h))
+                let t = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: box))
+                t.trackingLevel = .accurate
+                tracker = t
+            } else {
+                tracker = nil
+            }
+        }
+        if let t = tracker {
+            try? sequence.perform([t], on: pb, orientation: .up)
+            if let obs = t.results?.first as? VNDetectedObjectObservation {
+                t.inputObservation = obs
+                let b = obs.boundingBox
+                let r = NRect(x: b.minX, y: 1 - b.maxY, w: b.width, h: b.height)
+                let conf = Double(obs.confidence)
+                DispatchQueue.main.async { self.trackedUpdate(r, conf) }
+            }
+        }
+
+        if frameIndex % 2 == 0 {
+            let s = vision.process(pb, longSideFOV: camera.longSideFOV)
+            DispatchQueue.main.async { self.visionUpdate(s) }
+        }
+    }
+
+    private func pushFilter() {
+        let f = FilterLibrary.byId(filterId)
+        lock.lock()
+        frameFilter = f.id == "original" ? nil : (f, amount)
+        lock.unlock()
+    }
+
+    var filterActive: Bool { filterId != "original" }
+
+    private func requestSnapshot(_ cb: @escaping (CGImage) -> Void) {
+        lock.lock(); snapshotRequest = cb; lock.unlock()
+    }
+
+    private func track(_ r: NRect?) {
+        lock.lock(); trackerCommand = .some(r); lock.unlock()
+    }
+
+    // MARK: vision updates (main)
+
+    private func visionUpdate(_ s: VisionSnapshot) {
+        snap = s
+        let now = Date()
+        switch mode {
+        case .live:
+            if now.timeIntervalSince(lastPick) > 2 {
+                lastPick = now
+                alphaPick = FilterLibrary.pick(category: s.category, stats: s.stats).id
+            }
+        case .distance: updateDistance(now)
+        case .guide: guideTick(now)
+        default: break
+        }
+    }
+
+    // MARK: toast
+
+    func show(toast text: String, undo: (() -> Void)? = nil) {
+        toast = text
+        toastUndo = undo
+        toastTask?.cancel()
+        let secs = max(4.5, Double(text.count) * 0.07)
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+            if !Task.isCancelled { self?.toast = nil; self?.toastUndo = nil }
+        }
+    }
+
+    // MARK: coach flow
+
+    func coachButton() {
+        if mode == .live { startCoach() } else { exitCoach() }
+    }
+
+    func startCoach() {
+        if zoom < 1 { setZoom(1, ramp: false) }
+        mode = .distance
+        autoStarted = false
+        holdSince = nil
+        distHist = []
+        showStrip = false
+        card = DistanceCardState()
+    }
+
+    func exitCoach() {
+        planTask?.cancel()
+        whyTask?.cancel()
+        track(nil)
+        mode = .live
+        plan = nil
+        guide = nil
+        locked = false
+        toast = nil
+    }
+
+    private func updateDistance(_ now: Date) {
+        guard now.timeIntervalSince(lastCard) > 0.3 else { return }
+        lastCard = now
+        var c = DistanceCardState()
+        if snap.category == .portrait, let p = snap.person, let d = p.distance, position == .back {
+            c.meter = min(1, max(0, (d - 0.8) / 4.2))
+            distHist = distHist.filter { now.timeIntervalSince($0.t) < 1.1 }
+            distHist.append((now, d, p.box.cx))
+            let moving = distHist.count > 2 && (abs(distHist[0].d - d) > 0.18 || abs(distHist[0].cx - p.box.cx) > 0.05)
+            let good = (p.feet || d >= 1.6) && d <= 5
+            if good && !moving {
+                if holdSince == nil { holdSince = now }
+                c.title = "Distance good, hold still"
+                c.sub = String(format: "About %.1f m. Starting the analysis in a moment…", d)
+                c.tag = "✓ Good distance"; c.tagStyle = 1
+                card = c
+                if !autoStarted, let h = holdSince, now.timeIntervalSince(h) > 1.5 { autoStarted = true; startScan() }
+                return
+            }
+            holdSince = nil
+            if moving {
+                c.title = good ? "Nearly there" : d < 1.6 ? "Step back a little more" : "Come a little closer"
+                c.sub = String(format: "About %.1f m. Keep going, I'm watching the distance.", d)
+                c.tag = "↔ Adjusting"; c.tagStyle = 0; c.showSkip = !good
+            } else if !p.feet && d < 1.6 {
+                c.title = "Step back a little"
+                c.sub = String(format: "About %.1f m. Leaving room around them gives me more ways to frame.", 2.0 - d)
+                c.tag = "↙ Step back"; c.tagStyle = 2; c.showSkip = true
+            } else {
+                c.title = "Move a little closer"
+                c.sub = String(format: "About %.1f m, so they stand out from the background.", d - 3.5)
+                c.tag = "Closer"; c.tagStyle = 2; c.showSkip = true
+            }
+        } else {
+            let sub = snap.mainSubject
+            c.title = snap.category == .portrait ? "Subject found" : "\(snap.category.label) scene"
+            c.sub = sub != nil && sub!.kind == .object ? "I can see your subject. Hold steady and I'll plan the best framings." : "Hold steady and I'll plan the best framings."
+            c.tag = snap.category.label; c.tagStyle = 0
+        }
+        card = c
+    }
+
+    func startScan() {
+        guard mode == .distance || mode == .options else { return }
+        mode = .scan
+        scanEdges = snap.edges.isEmpty ? (0..<120).map { _ in CGPoint(x: Double.random(in: 0...1), y: Double.random(in: 0...1)) } : snap.edges
+        show(toast: "Analysing the composition. Hold the phone steady…")
+        let summary = snap.summary()
+        let fallbackSnap = snap
+        snapSubject = snap.mainSubject
+        snapZoom = zoom
+        requestSnapshot { [weak self] cg in
+            guard let self, self.mode == .scan else { return }
+            self.snapImage = cg
+            self.planTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let started = Date()
+                var plan: ShotPlan
+                if let block = Spend.check() {
+                    plan = Planner.planOnDevice(fallbackSnap)
+                    plan.note = block == .noKey ? "Add your Claude API key in Settings for Alpha's full analysis. These are on-device suggestions."
+                        : String(format: "You've reached this month's US$%.2f cap, so these are on-device suggestions.", AppSettings.cap)
+                } else {
+                    do {
+                        let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.85) ?? Data()
+                        plan = try await Planner.planWithClaude(jpeg: jpeg, context: summary)
+                    } catch {
+                        plan = Planner.planOnDevice(fallbackSnap)
+                        plan.note = "Couldn't reach Claude (\(error.localizedDescription)). Showing on-device suggestions."
+                    }
+                }
+                let wait = 1.5 - Date().timeIntervalSince(started)
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, self.mode == .scan else { return }
+                self.plan = plan
+                self.toast = nil
+                self.showOptions()
+            }
+        }
+    }
+
+    func showOptions() {
+        guard let plan, let cg = snapImage else { return }
+        mode = .options
+        locked = false
+        var t: [UUID: UIImage] = [:]
+        let f = FilterLibrary.byId(plan.filterId)
+        for o in plan.options {
+            let c = o.crop
+            let rect = CGRect(x: c.x * Double(cg.width), y: c.y * Double(cg.height), width: c.w * Double(cg.width), height: c.h * Double(cg.height))
+            if let piece = cg.cropping(to: rect) {
+                let img = FilterRenderer.shared.apply(f, to: CIImage(cgImage: piece), amount: plan.filterStrength, seed: 3)
+                let s = 300 / img.extent.width
+                if let out = FilterRenderer.shared.cgImage(img.transformed(by: CGAffineTransform(scaleX: s, y: s))) {
+                    t[o.id] = UIImage(cgImage: out)
+                }
+            }
+        }
+        thumbs = t
+    }
+
+    func startGuide(_ option: ShotOption) {
+        guard plan != nil else { return }
+        let crop = option.crop
+        var g = GuideState(option: option, crop: crop, snapZoom: snapZoom,
+                           targetZoom: min(Double(camera.maxDisplayZoom), max(1, snapZoom / crop.w)))
+        if let s0 = snapSubject {
+            g.subjectKind = s0.kind
+            g.target = CGPoint(x: (s0.box.cx - crop.x) / crop.w, y: (s0.box.cy - crop.y) / crop.h)
+            g.targetSize = (s0.kind == .person ? s0.box.h : max(s0.box.w, s0.box.h)) / crop.h
+        } else {
+            g.regionMode = true
+            track(crop)
+        }
+        guide = g
+        mode = .guide
+        locked = false
+        prevFilter = nil
+        let how = g.regionMode ? "Slowly turn the phone until the ring sits on the crosshair."
+            : "Keep the phone where it is and turn your wrist until the two rings meet."
+        show(toast: option.tip.isEmpty ? how : "\(option.tip) \(how)")
+    }
+
+    private func trackedUpdate(_ r: NRect, _ conf: Double) {
+        guard mode == .guide, var g = guide, g.regionMode, !g.zoomedIn else { return }
+        g.tracked = conf > 0.3 ? r : nil
+        guide = g
+    }
+
+    private func guideTick(_ now: Date) {
+        guard var g = guide else { return }
+        if g.phase == .show {
+            if now.timeIntervalSince(g.started) > 1.1 {
+                g.phase = .aim
+                g.aimStarted = now
+                if !g.regionMode {
+                    zoom = g.targetZoom
+                    camera.setZoom(CGFloat(g.targetZoom), ramp: true)
+                }
+            }
+            guide = g
+            return
+        }
+        if !locked && !g.hint2 && now.timeIntervalSince(g.aimStarted) > 5 {
+            g.hint2 = true
+            show(toast: "Now move the phone slowly so the two rings meet.")
+        }
+        var d = 1.0
+        if g.regionMode {
+            if g.zoomedIn {
+                d = 0
+            } else if let r = g.tracked {
+                g.moving = CGPoint(x: r.cx, y: r.cy)
+                d = hypot(r.cx - 0.5, (r.cy - 0.5) * 4 / 3)
+                if d < 0.06 {
+                    g.zoomedIn = true
+                    track(nil)
+                    let z = min(Double(camera.maxDisplayZoom), max(1, zoom / max(r.w, 1.0 / 3.0)))
+                    zoom = z
+                    camera.setZoom(CGFloat(z), ramp: true)
+                }
+            } else {
+                g.moving = nil
+            }
+        } else if let sub = snap.mainSubject, sub.kind == g.subjectKind {
+            g.moving = CGPoint(x: sub.box.cx, y: sub.box.cy)
+            d = hypot(sub.box.cx - g.target.x, (sub.box.cy - g.target.y) * 4 / 3)
+            let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
+            if now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.6, size > 0.02 {
+                let ratio = g.targetSize / size
+                if abs(ratio - 1) > 0.1 {
+                    let z = min(g.targetZoom * 1.25, max(g.targetZoom * 0.8, zoom * pow(ratio, 0.5)))
+                    zoom = z
+                    camera.setZoom(CGFloat(z), ramp: true)
+                    g.lastZoomFix = now
+                }
+            }
+        } else {
+            g.moving = nil
+        }
+        guide = g
+        if !locked && d < 0.06 { lockIn() } else if locked && d > 0.14 && !(g.regionMode && g.zoomedIn) { unlock() }
+    }
+
+    var tiltHint: String {
+        guard mode == .guide, let o = guide?.option, hasMotion else { return "" }
+        if o.cameraHeight == "overhead" || o.shot == "overhead" { return pitch > -65 ? "Point straight down over it" : "" }
+        if o.tilt == "up" && pitch < 4 { return "Tilt the phone up a little" }
+        if o.tilt == "down" && pitch > -4 { return "Tilt the phone down a little" }
+        if o.tilt == "level" && abs(pitch) > 9 { return pitch > 0 ? "Level the phone (tilt down)" : "Level the phone (tilt up)" }
+        return ""
+    }
+
+    private func lockIn() {
+        guard let plan, let g = guide else { return }
+        locked = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if prevFilter == nil {
+            prevFilter = (filterId, amount)
+            filterId = plan.filterId
+            amount = plan.filterStrength
+            let f = FilterLibrary.byId(plan.filterId)
+            show(toast: "Applied \(f.name). \(plan.filterWhy)") { [weak self] in
+                guard let self, let p = self.prevFilter else { return }
+                self.filterId = p.0
+                self.amount = p.1
+                self.toast = nil
+            }
+            let why = "\(g.option.title): \(g.option.why)"
+            whyTask?.cancel()
+            whyTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 4_200_000_000)
+                guard let self, !Task.isCancelled, self.locked, self.mode == .guide else { return }
+                self.show(toast: why)
+            }
+        } else {
+            show(toast: "Locked in. Press the shutter.")
+        }
+    }
+
+    private func unlock() {
+        locked = false
+        if mode == .guide { show(toast: "Lost the framing. Find the ring again.") }
+    }
+
+    func switchComposition() {
+        locked = false
+        track(nil)
+        guide = nil
+        showOptions()
+    }
+
+    // MARK: capture
+
+    func flashNow() {
+        flash = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            self?.flash = false
+        }
+    }
+
+    func shutter() {
+        guard started, !saving else { return }
+        saving = true
+        let fid = filterId, amt = amount
+        let why = mode == .guide && locked && plan != nil ? "\(FilterLibrary.byId(plan!.filterId).name): \(plan!.filterWhy)" : ""
+        let planCopy = plan
+        camera.capture { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let e):
+                self.saving = false
+                self.show(toast: "Couldn't take the photo: \(e.localizedDescription)")
+            case .success(let data):
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: nil)
+                    DispatchQueue.main.async {
+                        Task { @MainActor in
+                            do {
+                                if let edited = out.data {
+                                    try await PhotoPipeline.save(edited: fid == "original" ? nil : edited,
+                                                                 original: (fid == "original" || AppSettings.keepOriginal) ? data : nil)
+                                }
+                                self.lastThumb = out.thumb
+                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, plan: planCopy, why: why)
+                            } catch {
+                                self.show(toast: "Couldn't save to Photos: \(error.localizedDescription). Allow Photos access in Settings.")
+                            }
+                            self.saving = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func openLastShot() {
+        if let s = lastShot { editor = s }
+    }
+
+    func openLibraryPhoto(_ data: Data) {
+        editor = EditorSession(data: data, source: .library, filterId: "original", amount: 1)
+    }
+}
+
+/// Full-resolution processing and saving.
+enum PhotoPipeline {
+    struct Output { var data: Data?; var thumb: UIImage? }
+
+    static func process(data: Data, filterId: String, amount: Double, crop: NRect?) -> Output {
+        let r = FilterRenderer.shared
+        guard var img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return Output() }
+        var meta: [String: Any] = [:]
+        if let src = CGImageSourceCreateWithData(data as CFData, nil),
+           let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] { meta = p }
+        img = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+        if let c = crop, c != .full {
+            let w = img.extent.width, h = img.extent.height
+            let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
+            img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+        }
+        var out = r.apply(FilterLibrary.byId(filterId), to: img, amount: amount, seed: 7)
+        if AppSettings.watermark { out = r.watermark(out) }
+        let encoded = r.encode(out, metadata: meta, heif: AppSettings.heif)
+        let s = 240 / out.extent.width
+        let thumb = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s, y: s))).map { UIImage(cgImage: $0) }
+        return Output(data: encoded, thumb: thumb)
+    }
+
+    enum SaveError: LocalizedError {
+        case denied
+        var errorDescription: String? { "Photos access is off" }
+    }
+
+    static func save(edited: Data?, original: Data?) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { throw SaveError.denied }
+        try await PHPhotoLibrary.shared().performChanges {
+            if let o = original {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: o, options: nil)
+            }
+            if let e = edited {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: e, options: nil)
+            }
+        }
+    }
+}
