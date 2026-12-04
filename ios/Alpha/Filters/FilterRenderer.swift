@@ -44,22 +44,34 @@ final class FilterRenderer {
         c.z *= 1 - p.temp * 0.12
         c.y *= 1 - p.tint * 0.07
         var L = luma(c)
-        c += SIMD3(repeating: p.sh * 0.22 * (1 - smooth(0, 0.55, L)))
-        c -= SIMD3(repeating: p.hi * 0.22 * smooth(0.45, 1, L))
-        c = simd_clamp(c, .zero, .one)
-        let sc = c * c * (SIMD3(repeating: 3) - 2 * c)
-        c = c + (sc - c) * p.curve
-        c = (c - 0.5) * p.con + 0.5
+        let shLift: Double = p.sh * 0.22 * (1 - smooth(0, 0.55, L))
+        let hiCut: Double = p.hi * 0.22 * smooth(0.45, 1, L)
+        c = c + SIMD3<Double>(repeating: shLift - hiCut)
+        c = simd_clamp(c, SIMD3<Double>.zero, SIMD3<Double>.one)
+        let three = SIMD3<Double>(repeating: 3)
+        let twoC: SIMD3<Double> = c * 2.0
+        let sc: SIMD3<Double> = c * c * (three - twoC)
+        let curveDelta: SIMD3<Double> = (sc - c) * p.curve
+        c = c + curveDelta
+        let half = SIMD3<Double>(repeating: 0.5)
+        c = (c - half) * p.con + half
         L = luma(c)
-        let s = max(c.x, c.y, c.z) - min(c.x, c.y, c.z)
-        let k = p.sat * (1 + p.vib * (1 - s))
-        c = SIMD3(repeating: L) + (c - SIMD3(repeating: L)) * k
+        let s: Double = max(c.x, c.y, c.z) - min(c.x, c.y, c.z)
+        let k: Double = p.sat * (1 + p.vib * (1 - s))
+        let lv = SIMD3<Double>(repeating: L)
+        c = lv + (c - lv) * k
         L = min(1, max(0, luma(c)))
-        c += p.split * (p.shCol * (1 - L) * (1 - L) + p.hiCol * L * L)
-        let mono = c.x * p.monoW.x + c.y * p.monoW.y + c.z * p.monoW.z
-        c = c + (SIMD3(repeating: mono) - c) * p.mono
-        c = SIMD3(repeating: p.fade) + c * (1 - p.fade * 1.15)
-        return simd_clamp(c, .zero, .one)
+        let shW: Double = (1 - L) * (1 - L)
+        let hiW: Double = L * L
+        let shPart: SIMD3<Double> = p.shCol * shW
+        let hiPart: SIMD3<Double> = p.hiCol * hiW
+        c = c + (shPart + hiPart) * p.split
+        let mono: Double = c.x * p.monoW.x + c.y * p.monoW.y + c.z * p.monoW.z
+        let mv = SIMD3<Double>(repeating: mono)
+        c = c + (mv - c) * p.mono
+        let fadeV = SIMD3<Double>(repeating: p.fade)
+        c = fadeV + c * (1 - p.fade * 1.15)
+        return simd_clamp(c, SIMD3<Double>.zero, SIMD3<Double>.one)
     }
 
     private func cube(for f: AlphaFilter) -> Data {
