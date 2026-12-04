@@ -32,6 +32,7 @@ struct GuideState {
     var aimStarted = Date()
     var lastZoomFix = Date.distantPast
     var hint2 = false
+    var manualZoom = false
     var moving: CGPoint?
     var tracked: NRect?
     var zoomedIn = false
@@ -81,7 +82,12 @@ final class AppModel {
     var family = "all"
     var showStrip = false
     var alphaPick: String?
+    var autoFilter = UserDefaults.standard.object(forKey: "autoFilter") == nil ? true : UserDefaults.standard.bool(forKey: "autoFilter") {
+        didSet { UserDefaults.standard.set(autoFilter, forKey: "autoFilter") }
+    }
     @ObservationIgnored private var lastPick = Date.distantPast
+    @ObservationIgnored private var pickCandidate: String?
+    @ObservationIgnored private var pickSince = Date.distantPast
     var grid = AppSettings.grid { didSet { AppSettings.grid = grid } }
 
     // coach
@@ -105,9 +111,12 @@ final class AppModel {
     @ObservationIgnored private var snapZoom = 1.0
     @ObservationIgnored private var planTask: Task<Void, Never>?
     @ObservationIgnored private var prevFilter: (String, Double)?
+    @ObservationIgnored private var unlockSince: Date?
+    @ObservationIgnored private var noSubjectSince: Date?
 
     // capture
     var flash = false
+    var shotPreview: UIImage?
     var saving = false
     var lastThumb: UIImage?
     @ObservationIgnored var lastShot: EditorSession?
@@ -178,7 +187,7 @@ final class AppModel {
     }
 
     func setZoom(_ z: Double, ramp: Bool = true) {
-        guard mode != .guide else { return }
+        if mode == .guide, var g = guide { g.manualZoom = true; guide = g }
         zoom = z
         camera.setZoom(CGFloat(z), ramp: ramp)
     }
@@ -257,16 +266,38 @@ final class AppModel {
     private func visionUpdate(_ s: VisionSnapshot) {
         snap = s
         let now = Date()
+        if mode == .live || mode == .distance { autoPick(s, now) }
         switch mode {
-        case .live:
-            if now.timeIntervalSince(lastPick) > 2 {
-                lastPick = now
-                alphaPick = FilterLibrary.pick(category: s.category, stats: s.stats).id
-            }
+        case .live: break
         case .distance: updateDistance(now)
         case .guide: guideTick(now)
         default: break
         }
+    }
+
+    /// Alpha's live filter choice; in Auto mode it is applied once it has been stable for ~1.5 s.
+    private func autoPick(_ s: VisionSnapshot, _ now: Date) {
+        guard now.timeIntervalSince(lastPick) > 0.5 else { return }
+        lastPick = now
+        let p = FilterLibrary.pick(category: s.category, stats: s.stats, labels: s.labels)
+        alphaPick = p.id
+        guard autoFilter else { return }
+        if p.id != pickCandidate { pickCandidate = p.id; pickSince = now; return }
+        if p.id != filterId && now.timeIntervalSince(pickSince) > 1.5 {
+            filterId = p.id
+            amount = p.strength
+        }
+    }
+
+    func setAutoFilter(_ on: Bool) {
+        autoFilter = on
+        if on, let p = alphaPick { filterId = p; amount = 0.85 }
+    }
+
+    func chooseFilter(_ id: String) {
+        autoFilter = false
+        filterId = id
+        if id == "original" { amount = 1 } else if amount < 0.3 { amount = 0.85 }
     }
 
     // MARK: toast
@@ -298,6 +329,26 @@ final class AppModel {
         card = DistanceCardState()
     }
 
+    /// After a coached shot: forget the old plan and start fresh (no automatic re-analysis until the scene changes).
+    private func resetAfterShot() {
+        guard mode != .live else { return }
+        whyTask?.cancel()
+        planTask?.cancel()
+        track(nil)
+        plan = nil
+        guide = nil
+        locked = false
+        thumbs = [:]
+        if let p = prevFilter, !autoFilter { filterId = p.0; amount = p.1 }
+        prevFilter = nil
+        mode = .distance
+        autoStarted = true
+        holdSince = nil
+        distHist = []
+        card = DistanceCardState()
+        show(toast: "Saved. Point at your next shot and tap Start composing, or tap Exit composing.")
+    }
+
     func exitCoach() {
         planTask?.cancel()
         whyTask?.cancel()
@@ -307,12 +358,21 @@ final class AppModel {
         guide = nil
         locked = false
         toast = nil
+        thumbs = [:]
+        if let p = prevFilter, !autoFilter { filterId = p.0; amount = p.1 }
+        prevFilter = nil
     }
 
     private func updateDistance(_ now: Date) {
         guard now.timeIntervalSince(lastCard) > 0.3 else { return }
         lastCard = now
         var c = DistanceCardState()
+        if snap.person == nil {
+            if noSubjectSince == nil { noSubjectSince = now }
+            if let t = noSubjectSince, now.timeIntervalSince(t) > 1.2 { autoStarted = false }
+        } else {
+            noSubjectSince = nil
+        }
         if snap.category == .portrait, let p = snap.person, let d = p.distance, position == .back {
             c.meter = min(1, max(0, (d - 0.8) / 4.2))
             distHist = distHist.filter { now.timeIntervalSince($0.t) < 1.1 }
@@ -354,6 +414,9 @@ final class AppModel {
     func startScan() {
         guard mode == .distance || mode == .options else { return }
         mode = .scan
+        thumbs = [:]
+        snapImage = nil
+        plan = nil
         scanEdges = snap.edges.isEmpty ? (0..<120).map { _ in CGPoint(x: Double.random(in: 0...1), y: Double.random(in: 0...1)) } : snap.edges
         show(toast: "Analysing the composition. Hold the phone steady…")
         let summary = snap.summary()
@@ -444,7 +507,7 @@ final class AppModel {
             if now.timeIntervalSince(g.started) > 1.1 {
                 g.phase = .aim
                 g.aimStarted = now
-                if !g.regionMode {
+                if !g.regionMode && !g.manualZoom {
                     zoom = g.targetZoom
                     camera.setZoom(CGFloat(g.targetZoom), ramp: true)
                 }
@@ -477,7 +540,7 @@ final class AppModel {
             g.moving = CGPoint(x: sub.box.cx, y: sub.box.cy)
             d = hypot(sub.box.cx - g.target.x, (sub.box.cy - g.target.y) * 4 / 3)
             let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
-            if now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.6, size > 0.02 {
+            if !g.manualZoom, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.6, size > 0.02 {
                 let ratio = g.targetSize / size
                 if abs(ratio - 1) > 0.1 {
                     let z = min(g.targetZoom * 1.25, max(g.targetZoom * 0.8, zoom * pow(ratio, 0.5)))
@@ -490,11 +553,19 @@ final class AppModel {
             g.moving = nil
         }
         guide = g
-        if !locked && d < 0.06 { lockIn() } else if locked && d > 0.14 && !(g.regionMode && g.zoomedIn) { unlock() }
+        if !locked && d < 0.06 {
+            unlockSince = nil
+            lockIn()
+        } else if locked && d > 0.16 && !(g.regionMode && g.zoomedIn) {
+            if unlockSince == nil { unlockSince = now }
+            if let t = unlockSince, now.timeIntervalSince(t) > 0.7 { unlockSince = nil; unlock() }
+        } else {
+            unlockSince = nil
+        }
     }
 
     var tiltHint: String {
-        guard mode == .guide, let o = guide?.option, hasMotion else { return "" }
+        guard mode == .guide, !locked, let o = guide?.option, hasMotion else { return "" }
         if o.cameraHeight == "overhead" || o.shot == "overhead" { return pitch > -65 ? "Point straight down over it" : "" }
         if o.tilt == "up" && pitch < 4 { return "Tilt the phone up a little" }
         if o.tilt == "down" && pitch > -4 { return "Tilt the phone down a little" }
@@ -535,6 +606,8 @@ final class AppModel {
     }
 
     func switchComposition() {
+        guard plan != nil else { return }
+        unlockSince = nil
         locked = false
         track(nil)
         guide = nil
@@ -557,6 +630,7 @@ final class AppModel {
         let fid = filterId, amt = amount
         let why = mode == .guide && locked && plan != nil ? "\(FilterLibrary.byId(plan!.filterId).name): \(plan!.filterWhy)" : ""
         let planCopy = plan
+        let wasCoaching = mode == .guide || mode == .options
         camera.capture { [weak self] result in
             guard let self else { return }
             switch result {
@@ -575,6 +649,14 @@ final class AppModel {
                                 }
                                 self.lastThumb = out.thumb
                                 self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, plan: planCopy, why: why)
+                                if let pv = out.preview {
+                                    self.shotPreview = pv
+                                    Task { @MainActor [weak self] in
+                                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                        if self?.shotPreview === pv { self?.shotPreview = nil }
+                                    }
+                                }
+                                if wasCoaching { self.resetAfterShot() }
                             } catch {
                                 self.show(toast: "Couldn't save to Photos: \(error.localizedDescription). Allow Photos access in Settings.")
                             }
@@ -597,7 +679,7 @@ final class AppModel {
 
 /// Full-resolution processing and saving.
 enum PhotoPipeline {
-    struct Output { var data: Data?; var thumb: UIImage? }
+    struct Output { var data: Data?; var thumb: UIImage?; var preview: UIImage? }
 
     static func process(data: Data, filterId: String, amount: Double, crop: NRect?) -> Output {
         let r = FilterRenderer.shared
@@ -616,7 +698,9 @@ enum PhotoPipeline {
         let encoded = r.encode(out, metadata: meta, heif: AppSettings.heif)
         let s = 240 / out.extent.width
         let thumb = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s, y: s))).map { UIImage(cgImage: $0) }
-        return Output(data: encoded, thumb: thumb)
+        let s2 = 1080 / max(out.extent.width, out.extent.height)
+        let preview = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s2, y: s2))).map { UIImage(cgImage: $0) }
+        return Output(data: encoded, thumb: thumb, preview: preview)
     }
 
     enum SaveError: LocalizedError {

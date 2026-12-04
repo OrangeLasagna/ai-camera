@@ -195,7 +195,7 @@ enum Planner {
 
     static func planOnDevice(_ v: VisionSnapshot) -> ShotPlan {
         let cat = v.category
-        let pick = FilterLibrary.pick(category: cat, stats: v.stats)
+        let pick = FilterLibrary.pick(category: cat, stats: v.stats, labels: v.labels)
         var options: [ShotOption] = []
         func add(_ cx: Double, _ cy: Double, _ k: Double, _ title: String, _ shot: String, _ rule: String, _ why: String,
                  _ tip: String = "Hold the phone at chest height, level.", _ h: String = "chest", _ tilt: String = "level") {

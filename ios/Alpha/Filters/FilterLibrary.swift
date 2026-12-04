@@ -103,35 +103,56 @@ enum FilterLibrary {
 
     static func byId(_ id: String) -> AlphaFilter { all.first { $0.id == id } ?? all[0] }
 
-    /// On-device filter choice from scene category and light.
-    static func pick(category: SceneCategory, stats s: SceneStats) -> (id: String, strength: Double, why: String) {
-        let night = s.luma < 0.24, warm = s.warmth > 0.05, cool = s.warmth < -0.02
-        let flat = s.contrast < 0.45, bright = s.luma > 0.58, green = s.green > 0.04
+    /// On-device filter choice from scene category, Apple's scene labels and the light.
+    static func pick(category: SceneCategory, stats s: SceneStats, labels: [String] = []) -> (id: String, strength: Double, why: String) {
+        let L = labels.joined(separator: " ").lowercased()
+        func has(_ words: [String]) -> Bool { words.contains { L.contains($0) } }
+        let night = s.luma < 0.22 || has(["night", "neon", "concert", "fireworks"])
+        let golden = has(["sunset", "sunrise", "dusk", "golden"]) || (s.warmth > 0.09 && s.luma > 0.3)
+        let warm = s.warmth > 0.05, cool = s.warmth < -0.02
+        let flat = s.contrast < 0.45, bright = s.luma > 0.58
+        let green = s.green > 0.04 || has(["grass", "tree", "plant", "forest", "garden", "foliage", "park", "leaf"])
+        let window = has(["window", "curtain", "blinds"])
+        let indoor = has(["indoor", "interior", "room", "office", "computer", "desk", "furniture", "restaurant", "cafe", "kitchen", "classroom", "screen", "monitor", "laptop"])
+        let office = has(["office", "computer", "desk", "monitor", "laptop", "screen", "keyboard"])
+        let beachSnow = has(["beach", "snow", "ocean", "sea", "shore", "sand"])
+        let mono = s.sat < 0.12 && s.contrast > 0.55
         let what = category.subjectWord
-        let light = night ? "low light" : warm ? "warm light" : bright ? "bright light" : flat ? "soft, flat light" : "this light"
+        let light = night ? "low light" : golden ? "golden light" : warm ? "warm light" : bright ? "bright light" : flat ? "soft, flat light" : "this light"
+
         switch category {
-        case _ where night:
-            if category == .food { return ("clean_cafe", 0.85, "Warm, cosy tones keep \(what) appetising in \(light).") }
-            return ("film_tungsten", 0.85, "Cinematic teal tones and glowing lights suit \(what) in \(light).")
         case .portrait, .pet:
-            if s.luma < 0.38 { return ("phone_2013", 0.85, "Soft light and faint colour grain give \(what) a quiet, old-phone feel.") }
-            if warm && s.luma > 0.45 { return ("film_portrait", 0.85, "Creamy skin tones and soft contrast flatter \(what) in \(light).") }
+            if night { return ("film_tungsten", 0.85, "Teal night tones and glowing highlights give \(what) a cinematic feel.") }
+            if golden { return indoor ? ("film_portrait", 0.85, "Creamy, warm film tones flatter \(what) in golden light.")
+                                      : ("ccd_sunset", 0.85, "A warm digicam glow makes \(what) feel like a golden-hour memory.") }
+            if window || (indoor && s.luma < 0.42) { return ("phone_2013", 0.85, "Soft light and faint colour grain give \(what) a quiet, old-phone feel.") }
+            if office { return cool ? ("clean_haze", 0.85, "A clean, airy look lifts \(what) out of cool office light.")
+                                    : ("clean_natural", 0.85, "True-to-life colour keeps \(what) natural under indoor light.") }
+            if indoor && warm { return ("film_portrait", 0.85, "Creamy skin tones and soft contrast flatter \(what) under warm lamps.") }
+            if beachSnow || s.luma > 0.7 { return ("clean_haze", 0.85, "A bright, airy look keeps \(what) fresh in \(light).") }
             if green { return ("film_fresh", 0.85, "Pastel greens and soft shadows give \(what) an airy film feel.") }
-            if s.luma > 0.7 { return ("clean_haze", 0.85, "A clean, airy look keeps \(what) fresh in \(light).") }
             return ("ccd_glow", 0.85, "A soft glow for \(what), keeping detail with a retro digicam feel.")
         case .food:
-            return bright ? ("film_gold", 0.85, "Golden film colour makes \(what) look sunny and rich.")
-                : ("clean_cafe", 0.85, "Warmth and lifted shadows make \(what) look inviting.")
+            if night || s.luma < 0.35 { return ("clean_cafe", 0.85, "Warm, cosy tones keep \(what) appetising in \(light).") }
+            if bright && !indoor { return ("film_gold", 0.85, "Golden film colour makes \(what) look sunny and rich.") }
+            if has(["coffee", "dessert", "cake", "pastry", "bread", "baked"]) { return ("clean_cafe", 0.85, "Warmth and lifted shadows make \(what) look inviting.") }
+            return warm ? ("film_gold", 0.8, "Rich golden colour brings out \(what).") : ("clean_cafe", 0.85, "Warmth and richer colour make \(what) look delicious.")
         case .landscape:
-            if warm { return ("film_gold", 0.85, "Golden film tones enrich \(what) in \(light).") }
+            if night { return ("film_tungsten", 0.85, "Cinematic night tones suit \(what).") }
+            if golden { return ("film_gold", 0.85, "Golden film tones enrich \(what) in \(light).") }
+            if beachSnow { return ("clean_haze", 0.85, "Clean, airy whites suit \(what).") }
             if flat { return ("film_fresh", 0.85, "Soft pastel film colour suits \(what) in \(light).") }
             return ("clean_crisp", 0.85, "Clear skies and open shadows bring out \(what).")
         case .architecture, .street:
-            if s.sat < 0.18 && !flat { return ("street_mono", 0.85, "Hard black-and-white contrast makes the lines of \(what) graphic.") }
+            if night { return ("film_tungsten", 0.85, "Neon-friendly cinematic tones suit \(what) at night.") }
+            if mono || (s.sat < 0.18 && !flat) { return ("street_mono", 0.85, "Hard black-and-white contrast makes the lines of \(what) graphic.") }
+            if golden { return ("ccd_sunset", 0.8, "A warm digicam cast gives \(what) a nostalgic glow.") }
             return ("street_pos", 0.85, "Deep contrast and rich colour give \(what) a punchy street look.")
         case .interior:
+            if window { return ("phone_2013", 0.8, "Soft window light and faint grain give \(what) a quiet mood.") }
             return warm ? ("clean_cafe", 0.85, "A warm, cosy look suits \(what).") : ("clean_haze", 0.85, "A bright, clean look suits \(what).")
         default:
+            if night { return ("film_tungsten", 0.8, "Cinematic tones suit \(what) in low light.") }
             return cool ? ("clean_haze", 0.85, "A clean, airy look suits \(what) in \(light).")
                 : ("clean_natural", 0.85, "A clean, true-to-life look suits \(what) in \(light).")
         }

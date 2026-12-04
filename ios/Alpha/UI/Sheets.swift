@@ -57,11 +57,18 @@ struct OptionsSheet: View {
     }
 }
 
-struct FilterStrip: View {
+struct FilterPanel: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
+            HStack {
+                Text("Camera filter").font(.headline)
+                Spacer()
+                Button { model.showStrip = false } label: { Image(systemName: "chevron.down").frame(width: 36, height: 36) }
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(FilterLibrary.families, id: \.id) { fam in
@@ -72,16 +79,23 @@ struct FilterStrip: View {
                     }
                 }.padding(.horizontal, 12)
             }
-            FilterChips(selected: model.filterId, pick: model.alphaPick, family: model.family) { id in
-                model.filterId = id
-                if id == "original" { model.amount = 1 }
+            FilterChips(selected: model.autoFilter ? "" : model.filterId, pick: model.alphaPick, family: model.family,
+                        showAuto: true, autoOn: model.autoFilter, autoName: model.filter.name,
+                        onAuto: { model.setAutoFilter(true) }) { id in
+                model.chooseFilter(id)
             }
             HStack(spacing: 10) {
                 Text("Strength").font(.caption).foregroundStyle(.secondary)
                 Slider(value: $model.amount, in: 0...1).tint(.white)
                 Text("\(Int(model.amount * 100))").font(.caption.monospacedDigit()).frame(width: 30, alignment: .trailing)
             }.padding(.horizontal, 16)
+            Text(model.autoFilter ? "Auto: Alpha picks the filter for each scene. With your Claude key, Alpha chooses again when you compose." : "Tap Auto to let Alpha choose for every scene.")
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.top, 12)
+        .padding(.bottom, 30)
+        .background(UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24).fill(Color(red: 0.09, green: 0.086, blue: 0.1)))
+        .ignoresSafeArea(edges: .bottom)
     }
 }
 
@@ -89,11 +103,29 @@ struct FilterChips: View {
     let selected: String
     var pick: String? = nil
     var family = "all"
+    var showAuto = false
+    var autoOn = false
+    var autoName = ""
+    var onAuto: () -> Void = {}
     let onPick: (String) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                if showAuto {
+                    Button(action: onAuto) {
+                        VStack(spacing: 4) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 14).fill(Color(red: 0.07, green: 0.19, blue: 0.24)).frame(width: 64, height: 64)
+                                AlphaAvatar(size: 34)
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(autoOn ? Color.yellow : .clear, lineWidth: 2))
+                            Text("Auto").font(.system(size: 11, weight: autoOn ? .semibold : .regular)).lineLimit(1)
+                        }
+                        .frame(width: 70)
+                    }
+                    .foregroundStyle(autoOn ? .white : .secondary)
+                }
                 ForEach(FilterLibrary.all.filter { family == "all" || $0.family == family || $0.id == "original" }) { f in
                     Button { onPick(f.id) } label: {
                         VStack(spacing: 4) {

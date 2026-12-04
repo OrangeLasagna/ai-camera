@@ -9,23 +9,37 @@ struct CameraScreen: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if model.denied {
-                DeniedView()
-            } else {
-                VStack(spacing: 10) {
-                    topBar
-                    viewfinder
-                    underRow
-                    if model.showStrip { FilterStrip(model: model) }
-                    Spacer(minLength: 0)
-                    controls
+        GeometryReader { geo in
+            let vfW = geo.size.width - 24
+            let vfH = min(vfW * 4 / 3, geo.size.height - 210)
+            let w = vfH * 3 / 4
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if model.denied {
+                    DeniedView()
+                } else {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 6).frame(maxHeight: 34)
+                        viewfinder(width: w, height: vfH)
+                        belowRow.frame(height: 60)
+                        Spacer(minLength: 0)
+                        controls.frame(height: 118)
+                    }
+                    .frame(width: geo.size.width)
                 }
-            }
-            if model.mode == .options, let plan = model.plan {
-                VStack { Spacer(); OptionsSheet(model: model, plan: plan) }
-                    .transition(.move(edge: .bottom))
+                if model.showStrip {
+                    VStack { Spacer(); FilterPanel(model: model) }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if model.mode == .options, let plan = model.plan {
+                    VStack { Spacer(); OptionsSheet(model: model, plan: plan) }
+                        .transition(.move(edge: .bottom))
+                }
+                if let shot = model.shotPreview {
+                    ShotPreviewView(image: shot)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .onTapGesture { model.shotPreview = nil }
+                }
             }
         }
         .statusBarHidden()
@@ -47,85 +61,130 @@ struct CameraScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: model.mode)
+        .animation(.easeOut(duration: 0.2), value: model.showStrip)
+        .animation(.spring(duration: 0.3), value: model.shotPreview != nil)
     }
 
-    private var topBar: some View {
-        HStack(spacing: 4) {
-            IconButton(system: "gearshape") { model.showSettings = true }
-            Spacer()
-            Text(statusText).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Image(systemName: "photo.on.rectangle").font(.system(size: 18)).frame(width: 44, height: 44)
-            }.foregroundStyle(.white)
-            IconButton(system: "grid", on: model.grid) { model.grid.toggle() }
-            IconButton(system: "arrow.triangle.2.circlepath.camera") { model.flipCamera() }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 44)
-    }
+    // MARK: viewfinder (cards float on top, never resize the picture)
 
-    private var statusText: String {
-        switch model.mode {
-        case .live: return model.started ? "Alpha sees: \(model.snap.category.label.lowercased())" : ""
-        case .distance: return "Alpha coach"
-        case .scan: return "Alpha is thinking…"
-        case .options: return "Pick a framing"
-        case .guide: return model.locked ? "Locked in: press the shutter" : "Line up the two rings"
-        }
-    }
-
-    private var viewfinder: some View {
+    private func viewfinder(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             CameraPreview(session: model.camera.session, token: model.previewToken, mirrored: model.position == .front)
             if model.filterActive { FilterPreview(model: model).allowsHitTesting(false) }
             OverlayView(model: model).allowsHitTesting(false)
             if model.flash { Color.white.opacity(0.7).allowsHitTesting(false) }
-            VStack(spacing: 8) {
-                if let t = model.toast { ToastView(text: t, undo: model.toastUndo) }
-                Spacer()
-                if model.mode == .distance { DistanceCard(model: model) }
-                ZoomChips(model: model)
-            }
-            .padding(10)
-            if model.locked {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(AngularGradient(colors: [.cyan, .pink, .yellow, .mint, .cyan], center: .center), lineWidth: 3)
-                    .allowsHitTesting(false)
-            }
         }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-        .padding(.horizontal, 6)
+        .frame(width: width, height: height)
+        .contentShape(Rectangle())
         .gesture(MagnifyGesture()
             .onChanged { v in
-                guard model.mode != .guide else { return }
                 if pinchStart == nil { pinchStart = model.zoom }
                 let z = min(Double(model.camera.maxDisplayZoom), max(Double(model.camera.minDisplayZoom), (pinchStart ?? 1) * v.magnification))
                 model.setZoom(z, ramp: false)
             }
             .onEnded { _ in pinchStart = nil })
-    }
-
-    private var underRow: some View {
-        HStack(spacing: 10) {
-            if model.mode == .guide {
-                Button { model.switchComposition() } label: {
-                    Label("Switch composition", systemImage: "rectangle.split.2x1").font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14).frame(height: 36).background(Capsule().fill(Color(red: 0.23, green: 0.16, blue: 0.13)))
-                }.foregroundStyle(Color(red: 1, green: 0.85, blue: 0.76))
-            }
-            Button { withAnimation { model.showStrip.toggle() } } label: {
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(LinearGradient(colors: [model.filter.swatch.0, model.filter.swatch.1], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 18, height: 18)
-                    Text(model.filter.name).font(.subheadline.weight(.semibold))
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                HStack {
+                    GlassIcon(system: "arrow.triangle.2.circlepath.camera") { model.flipCamera() }
+                    Spacer()
+                    if model.mode == .guide {
+                        HStack(spacing: 6) {
+                            AlphaAvatar(size: 18)
+                            Text(model.locked ? "Locked in" : "Recommended framing").font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .background(Capsule().fill(.black.opacity(0.45)))
+                        .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    GlassIcon(system: "grid", on: model.grid) { model.grid.toggle() }
+                    GlassIcon(system: "gearshape") { model.showSettings = true }
                 }
-                .padding(.horizontal, 14).frame(height: 36).background(Capsule().fill(Color.white.opacity(0.1)))
-            }.foregroundStyle(.white)
+                if let t = model.toast {
+                    ToastView(text: t, undo: model.toastUndo).frame(maxWidth: width - 20)
+                }
+            }
+            .padding(10)
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 10) {
+                if model.mode == .distance { DistanceCard(model: model).frame(maxWidth: width - 20) }
+                if model.mode == .scan { ScanBadge() }
+                ZoomChips(model: model)
+            }
+            .padding(10)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 26))
+        .overlay {
+            if model.locked {
+                RoundedRectangle(cornerRadius: 26)
+                    .strokeBorder(AngularGradient(colors: [.cyan, .pink, .yellow, .mint, .cyan], center: .center), lineWidth: 3)
+                    .allowsHitTesting(false)
+            }
         }
     }
+
+    // MARK: row under the viewfinder
+
+    private var belowRow: some View {
+        HStack {
+            Button { withAnimation { model.showStrip.toggle() } } label: {
+                VStack(spacing: 3) {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(LinearGradient(colors: [model.filter.swatch.0, model.filter.swatch.1], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 26, height: 26)
+                        .overlay(alignment: .topTrailing) {
+                            if model.autoFilter { Text("α").font(.system(size: 9, weight: .heavy)).padding(2).background(Circle().fill(.cyan)).foregroundStyle(.black).offset(x: 5, y: -5) }
+                        }
+                    Text(model.autoFilter ? "Auto · \(model.filter.name)" : model.filter.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
+                }
+                .frame(width: 92)
+            }
+            .foregroundStyle(.white)
+
+            Spacer()
+
+            if model.mode == .live {
+                Button { model.coachButton() } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "viewfinder").font(.system(size: 15, weight: .semibold))
+                        Text("Compose").font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 16).frame(height: 38)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .foregroundStyle(.white)
+            } else if model.mode == .guide || model.mode == .options {
+                Button { model.switchComposition() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.on.rectangle").font(.system(size: 13, weight: .semibold))
+                        Text("Switch composition").font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                    }
+                    .padding(.horizontal, 14).frame(height: 38)
+                    .background(Capsule().fill(Color(red: 0.25, green: 0.17, blue: 0.13)))
+                }
+                .foregroundStyle(Color(red: 1, green: 0.86, blue: 0.76))
+            } else {
+                Color.clear.frame(width: 10, height: 38)
+            }
+
+            Spacer()
+
+            PhotosPicker(selection: $pickerItem, matching: .images) {
+                VStack(spacing: 3) {
+                    Image(systemName: "photo.badge.magnifyingglass").font(.system(size: 20))
+                    Text("Edit photo").font(.system(size: 10, weight: .medium))
+                }
+                .frame(width: 92)
+            }
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    // MARK: bottom controls (Alpha is the shutter, like Romy)
 
     private var controls: some View {
         HStack {
@@ -133,8 +192,8 @@ struct CameraScreen: View {
                 Group {
                     if let t = model.lastThumb { Image(uiImage: t).resizable().scaledToFill() } else { Color.white.opacity(0.08) }
                 }
-                .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.15)))
+                .frame(width: 54, height: 54).clipShape(RoundedRectangle(cornerRadius: 13))
+                .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.white.opacity(0.15)))
                 .overlay { if model.saving { ProgressView().tint(.white) } }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,24 +202,74 @@ struct CameraScreen: View {
                 ZStack {
                     Circle().strokeBorder(model.locked
                         ? AnyShapeStyle(AngularGradient(colors: [.cyan, .pink, .yellow, .mint, .cyan], center: .center))
-                        : AnyShapeStyle(Color.white), lineWidth: 4)
-                        .frame(width: 80, height: 80)
-                    Circle().fill(.white).frame(width: 64, height: 64)
+                        : AnyShapeStyle(Color.white.opacity(0.9)), lineWidth: 4)
+                        .frame(width: 86, height: 86)
+                    AlphaAvatar(size: 70)
                 }
             }
             .buttonStyle(ShutterStyle())
 
-            Button { model.coachButton() } label: {
-                VStack(spacing: 3) {
-                    AlphaAvatar(size: 48).overlay(Circle().stroke(model.mode == .live ? .clear : .cyan, lineWidth: 2).padding(-3))
-                    Text(model.mode == .live ? "Coach" : "Exit").font(.caption2).foregroundStyle(.white.opacity(0.85))
+            Group {
+                if model.mode == .live {
+                    Color.clear.frame(width: 54, height: 54)
+                } else {
+                    Button { model.exitCoach() } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "xmark").font(.system(size: 20, weight: .medium))
+                            Text("Exit composing").font(.system(size: 10, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(.white)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 26)
-        .padding(.bottom, 8)
-        .frame(height: 110)
+        .padding(.horizontal, 28)
+        .padding(.bottom, 10)
+    }
+}
+
+struct GlassIcon: View {
+    let system: String
+    var on = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: system).font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(.black.opacity(0.35)))
+        }
+        .foregroundStyle(on ? .yellow : .white)
+    }
+}
+
+struct ScanBadge: View {
+    var body: some View {
+        VStack(spacing: 4) {
+            Text("Analysing the composition").font(.subheadline.weight(.semibold))
+            Text("Hold the phone steady, don't move").font(.caption).foregroundStyle(.white.opacity(0.75))
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+struct ShotPreviewView: View {
+    let image: UIImage
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.92).ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .padding(.horizontal, 16)
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Saved to Photos").font(.subheadline.weight(.semibold))
+                }
+            }
+        }
     }
 }
 
