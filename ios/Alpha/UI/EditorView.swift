@@ -60,6 +60,13 @@ struct EditorView: View {
                     }
                     .foregroundStyle(Color(red: 0.79, green: 0.96, blue: 1))
                     .disabled(asking)
+                    Button { session.retouch.toggle(); status = ""; rerender() } label: {
+                        Label("Retouch", systemImage: "wand.and.stars").font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 12).frame(height: 36)
+                            .background(Capsule().fill(session.retouch ? Color.pink.opacity(0.3) : Color.white.opacity(0.08)))
+                            .overlay(Capsule().stroke(session.retouch ? Color.pink : .clear, lineWidth: 1.5))
+                    }
+                    .foregroundStyle(.white)
                     if let plan = session.plan {
                         ForEach(Array(plan.options.enumerated()), id: \.element.id) { i, o in
                             frameChip("\(nums[min(i, 3)]) \(o.title)", crop: o.crop)
@@ -139,6 +146,7 @@ struct EditorView: View {
         let fid = comparing ? "original" : session.filterId
         let amt = session.amount
         let c = session.crop
+        let retouch = session.retouch && !comparing
         DispatchQueue.global(qos: .userInitiated).async {
             var img = base
             if c != .full {
@@ -146,6 +154,7 @@ struct EditorView: View {
                 let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
                 img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
             }
+            if retouch { img = FilterRenderer.shared.retouch(img) }
             let out = FilterRenderer.shared.apply(FilterLibrary.byId(fid), to: img, amount: amt, seed: 7)
             let ui = FilterRenderer.shared.cgImage(out).map { UIImage(cgImage: $0) }
             DispatchQueue.main.async { if token == renderToken { preview = ui } }
@@ -186,13 +195,23 @@ struct EditorView: View {
         saving = true
         let s = session
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = PhotoPipeline.process(data: s.data, filterId: s.filterId, amount: s.amount, crop: s.crop)
+            let out = PhotoPipeline.process(data: s.data, filterId: s.filterId, amount: s.amount, crop: s.crop, retouch: s.retouch)
             DispatchQueue.main.async {
                 Task { @MainActor in
                     do {
                         if let d = out.data { try await PhotoPipeline.save(edited: d, original: nil); status = "Saved ✓" }
                         else { status = "Couldn't render" }
                         if let t = out.thumb { model.lastThumb = t }
+                        // remember this edit in the album
+                        if let id = session.albumId, var item = AlbumStore.shared.items.first(where: { $0.id == id }) {
+                            item.filterId = s.filterId; item.amount = s.amount; item.crop = s.crop; item.retouch = s.retouch; item.why = s.why
+                            AlbumStore.shared.update(item, thumb: out.thumb)
+                        } else {
+                            let item = AlbumStore.shared.add(original: s.data, thumb: out.thumb, filterId: s.filterId, amount: s.amount,
+                                                             crop: s.crop, why: s.why, retouch: s.retouch, source: s.source == .library ? "library" : "camera")
+                            session.albumId = item.id
+                        }
+                        model.albumVersion += 1
                     } catch {
                         status = "Allow Photos access"
                     }

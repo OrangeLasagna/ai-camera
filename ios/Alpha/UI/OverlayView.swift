@@ -69,14 +69,6 @@ struct OverlayView: View {
                 } else {
                     let target = CGPoint(x: g.target.x * W, y: g.target.y * H)
                     ring(ctx, target, radius: model.locked ? 30 : 26, shading: iris, width: 4)
-                    if let m = g.moving {
-                        let mv = CGPoint(x: min(W - 20, max(20, m.x * W)), y: min(H - 20, max(20, m.y * H)))
-                        if !model.locked {
-                            var line = Path(); line.move(to: mv); line.addLine(to: target)
-                            ctx.stroke(line, with: .color(.white.opacity(0.5)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 6]))
-                        }
-                        crosshair(ctx, mv, locked: model.locked)
-                    }
                 }
                 let hint = model.tiltHint
                 if !hint.isEmpty { pill(ctx, at: CGPoint(x: W / 2, y: H - 70), text: hint, size: size, bg: .black.opacity(0.6), fg: .white) }
@@ -122,5 +114,58 @@ struct OverlayView: View {
         p.move(to: CGPoint(x: c.x - 9, y: c.y)); p.addLine(to: CGPoint(x: c.x + 9, y: c.y))
         p.move(to: CGPoint(x: c.x, y: c.y - 9)); p.addLine(to: CGPoint(x: c.x, y: c.y + 9))
         ctx.stroke(p, with: .color(col), lineWidth: 2.5)
+    }
+}
+
+
+/// The moving marker (your subject's head) and its guide line, animated so it glides instead of jumping.
+struct GuideMarkers: View {
+    let model: AppModel
+
+    var body: some View {
+        GeometryReader { geo in
+            if model.mode == .guide, let g = model.guide, g.phase == .aim, !g.regionMode, let m = g.moving {
+                let W = geo.size.width, H = geo.size.height
+                let mv = CGPoint(x: min(W - 20, max(20, m.x * W)), y: min(H - 20, max(20, m.y * H)))
+                let target = CGPoint(x: g.target.x * W, y: g.target.y * H)
+                ZStack {
+                    if !model.locked {
+                        GuideLine(from: mv, to: target)
+                            .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 6]))
+                    }
+                    CrosshairMark(locked: model.locked).position(mv)
+                }
+                .animation(.linear(duration: 0.13), value: mv)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+struct GuideLine: Shape {
+    var from: CGPoint
+    var to: CGPoint
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(from.x, from.y), AnimatablePair(to.x, to.y)) }
+        set { from = CGPoint(x: newValue.first.first, y: newValue.first.second); to = CGPoint(x: newValue.second.first, y: newValue.second.second) }
+    }
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: from)
+        p.addLine(to: to)
+        return p
+    }
+}
+
+struct CrosshairMark: View {
+    let locked: Bool
+    var body: some View {
+        let col: Color = locked ? .mint : .white
+        ZStack {
+            Circle().stroke(col.opacity(0.9), lineWidth: 2).frame(width: 30, height: 30)
+            Rectangle().fill(col).frame(width: 18, height: 2.5)
+            Rectangle().fill(col).frame(width: 2.5, height: 18)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 2)
     }
 }

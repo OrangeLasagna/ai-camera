@@ -8,6 +8,10 @@ struct SettingsView: View {
     @State private var cap = String(format: "%.2f", AppSettings.cap)
     @State private var photoMP = AppSettings.photoMP
     @State private var framing = AppSettings.framing
+    @State private var haptics = AppSettings.haptics
+    @State private var retouchNew = AppSettings.retouchNew
+    @State private var confirmClear = false
+    @State private var albumCount = AlbumStore.shared.items.count
     @State private var heif = AppSettings.heif
     @State private var keepOriginal = AppSettings.keepOriginal
     @State private var watermark = AppSettings.watermark
@@ -52,6 +56,7 @@ struct SettingsView: View {
                         Text("Tight · closer (max 3×)").tag("tight")
                     }
                     .onChange(of: framing) { _, v in AppSettings.framing = v }
+                    Toggle("Haptic guidance", isOn: $haptics).onChange(of: haptics) { _, v in AppSettings.haptics = v }
                 } header: { Text("Composition") } footer: { Text("How much room Alpha leaves around your subject, and how far it may zoom in when composing. Tap anything in the viewfinder to make it your subject.") }
 
                 Section("Photos") {
@@ -62,8 +67,17 @@ struct SettingsView: View {
                     Toggle("HEIF (smaller files)", isOn: $heif).onChange(of: heif) { _, v in AppSettings.heif = v }
                     Toggle("Also save the unedited photo", isOn: $keepOriginal).onChange(of: keepOriginal) { _, v in AppSettings.keepOriginal = v }
                     Toggle("\"Shot on Alpha\" watermark", isOn: $watermark).onChange(of: watermark) { _, v in AppSettings.watermark = v }
+                    Toggle("Light retouch on new photos", isOn: $retouchNew).onChange(of: retouchNew) { _, v in AppSettings.retouchNew = v }
                     LabeledContent("Current photo size", value: model.camera.photoSizeLabel)
                 }
+
+                Section {
+                    LabeledContent("Photos in album", value: "\(albumCount) of \(AlbumStore.limit) · \(AlbumStore.shared.sizeLabel)")
+                    Button("Clear album", role: .destructive) { confirmClear = true }.disabled(albumCount == 0)
+                } header: { Text("Album") } footer: { Text("The album keeps the untouched originals of your last \(AlbumStore.limit) shots so you can re-edit them. Clearing it doesn't delete anything from Photos.") }
+                .confirmationDialog("Clear Alpha's album?", isPresented: $confirmClear, titleVisibility: .visible) {
+                    Button("Clear album", role: .destructive) { AlbumStore.shared.clear(); albumCount = 0; model.albumVersion += 1 }
+                } message: { Text("Photos already saved to your library stay there.") }
 
                 Section {
                     Text("Tap a person or object in the viewfinder to make it your subject; tap it again to clear. Press the Camera Control button or a volume button to take a photo, and slide on Camera Control to zoom.")

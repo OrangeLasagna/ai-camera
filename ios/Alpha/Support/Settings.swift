@@ -80,6 +80,15 @@ enum AppSettings {
     static var framingRoom: Double { framing == "wide" ? 1.28 : framing == "tight" ? 1.0 : 1.12 }
     static var maxComposeZoom: Double { framing == "wide" ? 2.0 : framing == "tight" ? 3.0 : 2.5 }
 
+    static var haptics: Bool {
+        get { d.object(forKey: "haptics") == nil ? true : d.bool(forKey: "haptics") }
+        set { d.set(newValue, forKey: "haptics") }
+    }
+    static var retouchNew: Bool {
+        get { d.bool(forKey: "retouchNew") }
+        set { d.set(newValue, forKey: "retouchNew") }
+    }
+
     static var heif: Bool {
         get { d.object(forKey: "heif") == nil ? true : d.bool(forKey: "heif") }
         set { d.set(newValue, forKey: "heif") }

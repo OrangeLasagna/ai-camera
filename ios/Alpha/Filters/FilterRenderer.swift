@@ -5,6 +5,7 @@ import Metal
 import UniformTypeIdentifiers
 import ImageIO
 import simd
+import Vision
 
 /// Renders Alpha filters with Core Image: a colour LUT (the per-pixel maths, ported from the web shader)
 /// plus glow, vignette and grain layers.
@@ -167,6 +168,38 @@ final class FilterRenderer {
             out = image.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: out, kCIInputTimeKey: amount])
         }
         return out.cropped(to: ext)
+    }
+
+    // MARK: light retouch
+
+    /// Subtle skin smoothing and face brightening, masked to the faces Vision finds.
+    func retouch(_ image: CIImage) -> CIImage {
+        let ext = image.extent
+        let req = VNDetectFaceRectanglesRequest()
+        try? VNImageRequestHandler(ciImage: image, options: [:]).perform([req])
+        guard let faces = req.results, !faces.isEmpty else { return image }
+        let widths = faces.map { $0.boundingBox.width * ext.width }.sorted()
+        let faceW = widths[widths.count / 2]
+        let smooth = image.clampedToExtent().applyingGaussianBlur(sigma: Double(faceW) * 0.012).cropped(to: ext)
+        let softened = image.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: smooth, kCIInputTimeKey: 0.45])
+        let lifted = softened.applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.16])
+            .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.08])
+        var mask: CIImage?
+        for f in faces {
+            let b = f.boundingBox
+            let w = b.width * ext.width, h = b.height * ext.height
+            let c = CGPoint(x: ext.minX + b.midX * ext.width, y: ext.minY + b.midY * ext.height)
+            let r = max(w, h)
+            guard let g = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: 0, y: 0), "inputRadius0": r * 0.42, "inputRadius1": r * 0.85,
+                "inputColor0": CIColor.white, "inputColor1": CIColor.black,
+            ])?.outputImage else { continue }
+            let shaped = g.transformed(by: CGAffineTransform(scaleX: 1, y: 1.2).concatenating(CGAffineTransform(translationX: c.x, y: c.y)))
+                .cropped(to: ext)
+            mask = mask.map { shaped.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? shaped
+        }
+        guard let m = mask else { return image }
+        return lifted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: m]).cropped(to: ext)
     }
 
     // MARK: watermark

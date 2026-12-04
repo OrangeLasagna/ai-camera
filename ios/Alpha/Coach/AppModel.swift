@@ -42,6 +42,9 @@ struct GuideState {
     var hint2 = false
     var manualZoom = false
     var anchorRel: CGPoint?
+    var lastSeen = Date.distantPast
+    var zoomChangedAt = Date.distantPast
+    var distance = 1.0
     var moving: CGPoint?
     var tracked: NRect?
     var zoomedIn = false
@@ -57,6 +60,8 @@ struct EditorSession: Identifiable {
     var crop: NRect = .full
     var plan: ShotPlan?
     var why: String = ""
+    var retouch = false
+    var albumId: String?
 }
 
 @Observable
@@ -140,6 +145,7 @@ final class AppModel {
     var chosenPerson: PersonInfo?
     @ObservationIgnored private var lastChosenBox: NRect?
     @ObservationIgnored private var trackingSubject = false
+    @ObservationIgnored private var hapticTask: Task<Void, Never>?
     @ObservationIgnored private var rotRate = 0.0
     @ObservationIgnored private var nightScore = 0.0
     @ObservationIgnored private var lastNightAdvice = Date.distantPast
@@ -148,6 +154,8 @@ final class AppModel {
     @ObservationIgnored var lastShot: EditorSession?
     var editor: EditorSession?
     var showSettings = false
+    var showAlbum = false
+    var albumVersion = 0
 
     var filter: AlphaFilter { FilterLibrary.byId(filterId) }
 
@@ -170,6 +178,7 @@ final class AppModel {
                 }
                 self.startMotion()
                 self.pushFilter()
+                if let first = AlbumStore.shared.items.first { self.lastThumb = AlbumStore.shared.thumb(first) }
             }
         }
     }
@@ -215,7 +224,7 @@ final class AppModel {
     }
 
     func setZoom(_ z: Double, ramp: Bool = true) {
-        if mode == .guide, var g = guide { g.manualZoom = true; guide = g }
+        if mode == .guide, var g = guide { g.manualZoom = true; g.zoomChangedAt = Date(); guide = g }
         zoom = z
         camera.setZoom(CGFloat(z), ramp: ramp)
     }
@@ -505,6 +514,7 @@ final class AppModel {
 
     /// After a coached shot: forget the old plan and start fresh (no automatic re-analysis until the scene changes).
     private func resetAfterShot() {
+        hapticTask?.cancel()
         guard mode != .live else { return }
         whyTask?.cancel()
         planTask?.cancel()
@@ -524,6 +534,7 @@ final class AppModel {
     }
 
     func exitCoach() {
+        hapticTask?.cancel()
         planTask?.cancel()
         whyTask?.cancel()
         stopRegionTracking()
@@ -688,6 +699,7 @@ final class AppModel {
         mode = .guide
         locked = false
         prevFilter = nil
+        startHaptics()
         let how = g.regionMode ? "Slowly turn the phone until the ring sits on the crosshair."
             : "Keep the phone where it is and turn your wrist until the two rings meet."
         show(toast: option.tip.isEmpty ? how : "\(option.tip) \(how)")
@@ -699,6 +711,26 @@ final class AppModel {
             if abs(z - stop) / stop < 0.12 { return stop }
         }
         return z
+    }
+
+    /// Light taps that speed up as the marker nears the target ring.
+    private func startHaptics() {
+        hapticTask?.cancel()
+        hapticTask = Task { @MainActor [weak self] in
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.prepare()
+            while !Task.isCancelled {
+                guard let self, self.mode == .guide else { return }
+                guard AppSettings.haptics, let g = self.guide, g.phase == .aim, !self.locked, g.moving != nil else {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    continue
+                }
+                let d = g.distance
+                let far = min(1, max(0, (d - 0.07) / 0.35))
+                gen.impactOccurred(intensity: CGFloat(1 - far) * 0.6 + 0.35)
+                try? await Task.sleep(nanoseconds: UInt64((0.12 + far * 0.8) * 1_000_000_000))
+            }
+        }
     }
 
     private func trackedUpdate(_ r: NRect, _ conf: Double) {
@@ -725,6 +757,7 @@ final class AppModel {
                 if !g.regionMode && !g.manualZoom {
                     zoom = g.targetZoom
                     camera.setZoom(CGFloat(g.targetZoom), ramp: true)
+                    g.zoomChangedAt = now
                 }
             }
             guide = g
@@ -747,6 +780,7 @@ final class AppModel {
                     let z = snapToLens(min(Double(camera.maxDisplayZoom), max(1, zoom / max(r.w * AppSettings.framingRoom, 1 / AppSettings.maxComposeZoom))))
                     zoom = z
                     camera.setZoom(CGFloat(z), ramp: true)
+                    g.zoomChangedAt = now
                 }
             } else {
                 g.moving = nil
@@ -754,7 +788,14 @@ final class AppModel {
         } else if let sub = coachSubject, sub.kind == g.subjectKind {
             var a = CGPoint(x: sub.box.cx, y: sub.box.cy)
             if let rel = g.anchorRel { a = sub.head ?? CGPoint(x: sub.box.x + rel.x * sub.box.w, y: sub.box.y + rel.y * sub.box.h) }
+            // smooth the marker: follow real motion, damp jitter and one-frame jumps
+            if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.8 {
+                let jump = hypot(a.x - m.x, a.y - m.y)
+                let k = jump > 0.18 ? 0.2 : jump > 0.05 ? 0.5 : 0.35
+                a = CGPoint(x: m.x + (a.x - m.x) * k, y: m.y + (a.y - m.y) * k)
+            }
             g.moving = a
+            g.lastSeen = now
             d = hypot(a.x - g.target.x, (a.y - g.target.y) * 4 / 3)
             let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
             let clipped = sub.box.y < 0.01 || sub.box.y + sub.box.h > 0.99 || sub.box.x < 0.01 || sub.box.x + sub.box.w > 0.99
@@ -768,18 +809,26 @@ final class AppModel {
                     zoom = z
                     camera.setZoom(CGFloat(z), ramp: true)
                     g.lastZoomFix = now
+                    g.zoomChangedAt = now
                 }
             }
+        } else if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.6 {
+            // brief detection gap: keep the last position instead of flickering
+            d = hypot(m.x - g.target.x, (m.y - g.target.y) * 4 / 3)
         } else {
             g.moving = nil
         }
+        g.distance = d
         guide = g
-        if !locked && d < 0.06 {
+        let zooming = now.timeIntervalSince(g.zoomChangedAt) < 0.6
+        if zooming {
+            unlockSince = nil
+        } else if !locked && d < 0.07 {
             unlockSince = nil
             lockIn()
-        } else if locked && d > 0.16 && !(g.regionMode && g.zoomedIn) {
+        } else if locked && d > 0.18 && !(g.regionMode && g.zoomedIn) {
             if unlockSince == nil { unlockSince = now }
-            if let t = unlockSince, now.timeIntervalSince(t) > 0.7 { unlockSince = nil; unlock() }
+            if let t = unlockSince, now.timeIntervalSince(t) > 0.8 { unlockSince = nil; unlock() }
         } else {
             unlockSince = nil
         }
@@ -797,7 +846,7 @@ final class AppModel {
     private func lockIn() {
         guard let plan, let g = guide else { return }
         locked = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if AppSettings.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         if prevFilter == nil {
             prevFilter = (filterId, amount)
             filterId = plan.filterId
@@ -827,6 +876,7 @@ final class AppModel {
     }
 
     func switchComposition() {
+        hapticTask?.cancel()
         guard plan != nil else { return }
         unlockSince = nil
         locked = false
@@ -893,8 +943,9 @@ final class AppModel {
                     fid = "ccd_glow"; amt = 0.85
                     why = "Flash fired, so I used CCD Glow for the classic digicam flash look."
                 }
+                let retouch = AppSettings.retouchNew
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: nil)
+                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: nil, retouch: retouch)
                     DispatchQueue.main.async {
                         Task { @MainActor in
                             do {
@@ -903,7 +954,9 @@ final class AppModel {
                                                                  original: (fid == "original" || AppSettings.keepOriginal) ? data : nil)
                                 }
                                 self.lastThumb = out.thumb
-                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, plan: planCopy, why: why)
+                                let item = AlbumStore.shared.add(original: data, thumb: out.thumb, filterId: fid, amount: amt, why: why, retouch: retouch, source: "camera")
+                                self.albumVersion += 1
+                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, plan: planCopy, why: why, retouch: retouch, albumId: item.id)
                                 if let pv = out.preview {
                                     self.shotPreview = pv
                                     Task { @MainActor [weak self] in
@@ -924,7 +977,13 @@ final class AppModel {
     }
 
     func openLastShot() {
-        if let s = lastShot { editor = s }
+        showAlbum = true
+    }
+
+    func editorSession(for item: AlbumItem) -> EditorSession? {
+        guard let data = AlbumStore.shared.original(item) else { return nil }
+        return EditorSession(data: data, source: item.source == "library" ? .library : .capture, filterId: item.filterId,
+                             amount: item.amount, crop: item.crop, why: item.why, retouch: item.retouch, albumId: item.id)
     }
 
     func openLibraryPhoto(_ data: Data) {
@@ -936,7 +995,7 @@ final class AppModel {
 enum PhotoPipeline {
     struct Output { var data: Data?; var thumb: UIImage?; var preview: UIImage? }
 
-    static func process(data: Data, filterId: String, amount: Double, crop: NRect?) -> Output {
+    static func process(data: Data, filterId: String, amount: Double, crop: NRect?, retouch: Bool = false) -> Output {
         let r = FilterRenderer.shared
         guard var img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return Output() }
         var meta: [String: Any] = [:]
@@ -948,6 +1007,7 @@ enum PhotoPipeline {
             let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
             img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
         }
+        if retouch { img = r.retouch(img) }
         var out = r.apply(FilterLibrary.byId(filterId), to: img, amount: amount, seed: 7)
         if AppSettings.watermark { out = r.watermark(out) }
         let encoded = r.encode(out, metadata: meta, heif: AppSettings.heif)

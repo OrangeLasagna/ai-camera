@@ -53,6 +53,7 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $model.showSettings) { SettingsView(model: model) }
         .fullScreenCover(item: $model.editor) { s in EditorView(model: model, session: s) }
+        .fullScreenCover(isPresented: $model.showAlbum) { AlbumView(model: model) }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task { @MainActor in
@@ -72,6 +73,7 @@ struct CameraScreen: View {
             CameraPreview(session: model.camera.session, token: model.previewToken, mirrored: model.position == .front)
             if model.filterActive { FilterPreview(model: model).allowsHitTesting(false) }
             OverlayView(model: model).allowsHitTesting(false)
+            GuideMarkers(model: model)
             if model.flashOverlay { Color.white.opacity(0.7).allowsHitTesting(false) }
             if model.steadying { SteadyRing(progress: model.steadyProgress).allowsHitTesting(false) }
         }
