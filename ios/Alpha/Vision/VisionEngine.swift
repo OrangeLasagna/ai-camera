@@ -55,6 +55,9 @@ final class VisionEngine {
             if let h = horizon.results?.first { snap.horizonDegrees = Double(h.angle) * 180 / .pi } else { snap.horizonDegrees = nil }
             let img = CIImage(cvPixelBuffer: pb)
             if let s = stats(img) { snap.stats = s.0; snap.edges = s.1 }
+            snap.faceLuma = snap.person.flatMap { faceLuma(img, $0) }
+        } else if snap.person == nil {
+            snap.faceLuma = nil
         }
         let raw = Self.category(snap)
         history.append(raw)
@@ -85,6 +88,7 @@ final class VisionEngine {
         snap.labels = Self.labels(classify)
         if let h = horizon.results?.first { snap.horizonDegrees = Double(h.angle) * 180 / .pi }
         if let s = stats(CIImage(cgImage: cg)) { snap.stats = s.0; snap.edges = s.1 }
+        snap.faceLuma = snap.person.flatMap { faceLuma(CIImage(cgImage: cg), $0) }
         snap.category = Self.category(snap)
         return snap
     }
@@ -226,6 +230,22 @@ final class VisionEngine {
     }
 
     /// Light statistics and strong-edge points from a tiny 48×64 render.
+    /// Average luminance of the face area (from the pose: around the eyes, one head wide).
+    func faceLuma(_ img: CIImage, _ p: PersonInfo) -> Double? {
+        guard let l = p.lines, let h = p.head else { return nil }
+        let ext = img.extent
+        let w = 1.3 * l.unit * ext.height / ext.width      // unit is in height fractions
+        let hh = 1.5 * l.unit
+        let x0 = max(0, Double(h.x) - w / 2), y0 = max(0, l.eye - 0.55 * hh)
+        let x1 = min(1, Double(h.x) + w / 2), y1 = min(1, l.eye + 0.45 * hh)
+        guard x1 - x0 > 0.01, y1 - y0 > 0.01 else { return nil }
+        let r = CGRect(x: ext.minX + x0 * ext.width, y: ext.minY + (1 - y1) * ext.height, width: (x1 - x0) * ext.width, height: (y1 - y0) * ext.height)
+        let avg = img.cropped(to: r).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: r)])
+        var px = [UInt8](repeating: 0, count: 4)
+        ciContext.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(origin: avg.extent.origin, size: CGSize(width: 1, height: 1)), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return (0.2126 * Double(px[0]) + 0.7152 * Double(px[1]) + 0.0722 * Double(px[2])) / 255
+    }
+
     private func stats(_ img: CIImage) -> (SceneStats, [CGPoint])? {
         let W = 48, H = 64
         let ext = img.extent

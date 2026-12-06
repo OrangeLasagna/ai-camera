@@ -193,6 +193,16 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    /// Creative exposure on top of auto-exposure (EV), as Alpha's plan decides. 0 resets.
+    func setExposureBias(_ ev: Float) {
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            let v = max(d.minExposureTargetBias, min(d.maxExposureTargetBias, ev))
+            d.setExposureTargetBias(v, completionHandler: nil)
+            d.unlockForConfiguration()
+        }
+    }
+
     /// Focus and expose for a point in the portrait preview (0...1, origin top-left), like tapping
     /// on the subject. nil returns to the centre.
     func setPointOfInterest(_ p: CGPoint?, mirrored: Bool) {

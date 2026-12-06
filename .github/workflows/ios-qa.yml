@@ -1,0 +1,54 @@
+name: QA iOS app
+# Runs the unit tests on an iOS simulator and the same device build as a release, but never publishes.
+on:
+  push:
+    branches: ['qa/**']
+  workflow_dispatch:
+concurrency:
+  group: ios-qa
+  cancel-in-progress: true
+jobs:
+  qa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Device build (same as release)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild -project Alpha.xcodeproj -target Alpha -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1
+          status=$?
+          set -e
+          grep -E "error:|warning: .*(will never be executed|never mutated|unused)|\*\* BUILD" build.log | sort -u | head -80 || true
+          if [ $status -ne 0 ]; then echo "::error::Device build failed"; exit 1; fi
+      - name: Unit tests on a simulator
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          best = None
+          for rt, devs in d.items():
+              if "iOS" not in rt: continue
+              for x in devs:
+                  if x["name"].startswith("iPhone"):
+                      key = (rt, x["name"])
+                      if best is None or key > best[0]: best = (key, x["udid"])
+          print(best[1])')
+          echo "Simulator: $UDID"
+          set -o pipefail
+          set +e
+          xcodebuild test -project Alpha.xcodeproj -scheme Alpha -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- > test.log 2>&1
+          status=$?
+          set -e
+          grep -E "error:|Test Case .*(passed|failed)|Executed [0-9]+ test|\*\* TEST" test.log | sed 's/^.*Test Case/Test Case/' | head -120 || true
+          if [ $status -ne 0 ]; then tail -60 test.log; echo "::error::Tests failed"; exit 1; fi

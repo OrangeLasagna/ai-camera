@@ -36,9 +36,9 @@ struct CameraScreen: View {
                         .transition(.move(edge: .bottom))
                 }
                 if let shot = model.shotPreview {
-                    ShotPreviewView(image: shot)
+                    ShotPreviewView(image: shot, before: model.shotBefore, labels: model.shotLabels, note: model.shotNote)
                         .transition(.scale(scale: 0.92).combined(with: .opacity))
-                        .onTapGesture { model.shotPreview = nil }
+                        .onTapGesture { model.shotPreview = nil; model.shotBefore = nil }
                 }
             }
         }
@@ -76,6 +76,11 @@ struct CameraScreen: View {
             GuideMarkers(model: model)
             if model.flashOverlay { Color.white.opacity(0.7).allowsHitTesting(false) }
             if model.steadying { SteadyRing(progress: model.steadyProgress).allowsHitTesting(false) }
+            if let p = model.poseCard, model.seriesActive {
+                NextPoseCard(idea: p, countdown: model.autoShotProgress != nil ? model.autoShotRemaining : nil)
+                    .frame(maxWidth: width * 0.72).allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .frame(width: width, height: height)
         .contentShape(Rectangle())
@@ -104,6 +109,16 @@ struct CameraScreen: View {
                         .padding(.horizontal, 9).frame(height: 26)
                         .background(Capsule().fill(Color.yellow.opacity(0.22)))
                         .foregroundStyle(.yellow)
+                    } else if AppSettings.aiLight && model.aiLightLive {
+                        Button { model.aiLightTapped() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: model.aiLightSkip ? "sun.min" : "sun.max.fill").font(.system(size: 11, weight: .bold))
+                                Text("AI light").font(.caption.weight(.bold)).strikethrough(model.aiLightSkip)
+                            }
+                            .padding(.horizontal, 9).frame(height: 26)
+                            .background(Capsule().fill(Color.orange.opacity(model.aiLightSkip ? 0.1 : 0.25)))
+                            .foregroundStyle(model.aiLightSkip ? Color.orange.opacity(0.55) : Color.orange)
+                        }
                     }
                     Spacer()
                     if model.mode == .guide {
@@ -132,6 +147,18 @@ struct CameraScreen: View {
                     GlassIcon(system: "grid", on: model.grid) { model.grid.toggle() }
                     GlassIcon(system: "gearshape") { model.showSettings = true }
                 }
+                if model.seriesActive {
+                    HStack {
+                        Text("Pose series · \(model.poseIndex + 1) of \(model.currentPoses.count)").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).frame(height: 28).background(Capsule().fill(.black.opacity(0.5)))
+                        Spacer()
+                        Button { model.finishSeries() } label: {
+                            Text("Done").font(.caption.weight(.bold)).padding(.horizontal, 14).frame(height: 28)
+                                .background(Capsule().fill(.black.opacity(0.5)))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                }
                 if model.chosen != nil && (model.mode == .live || model.mode == .distance) {
                     Button { model.clearSubject() } label: {
                         HStack(spacing: 6) {
@@ -154,6 +181,7 @@ struct CameraScreen: View {
             VStack(spacing: 10) {
                 if model.mode == .distance { DistanceCard(model: model).frame(maxWidth: width - 20) }
                 if model.mode == .scan { ScanBadge() }
+                if model.poseStripVisible { PoseStrip(model: model).frame(maxWidth: width - 16) }
                 ZoomChips(model: model)
             }
             .padding(10)
@@ -262,6 +290,14 @@ struct CameraScreen: View {
             Group {
                 if model.mode == .live {
                     Color.clear.frame(width: 54, height: 54)
+                } else if model.seriesActive {
+                    Button { model.skipPose() } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "forward.end").font(.system(size: 20, weight: .medium))
+                            Text("Skip pose").font(.system(size: 10, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(.white)
                 } else {
                     Button { model.exitCoach() } label: {
                         VStack(spacing: 4) {
@@ -307,19 +343,105 @@ struct ScanBadge: View {
 
 struct ShotPreviewView: View {
     let image: UIImage
+    var before: UIImage? = nil
+    var labels: [String] = []
+    var note = "Saved to Photos"
+    @State private var wipe: CGFloat = 0
+
     var body: some View {
         ZStack {
             Color.black.opacity(0.92).ignoresSafeArea()
             VStack(spacing: 12) {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .padding(.horizontal, 16)
+                if !labels.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles").font(.system(size: 12, weight: .bold)).foregroundStyle(.orange)
+                        Text(labels.joined(separator: " · ")).font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
+                }
+                ZStack {
+                    if let b = before {
+                        // Before on the left of the line, after on the right; the line sweeps across.
+                        Image(uiImage: b).resizable().scaledToFit()
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .mask(GeometryReader { g in
+                                Rectangle().frame(width: g.size.width * (1 - wipe)).frame(maxWidth: .infinity, alignment: .trailing)
+                            })
+                        GeometryReader { g in
+                            Rectangle().fill(.white).frame(width: 2).position(x: g.size.width * wipe, y: g.size.height / 2)
+                                .opacity(wipe > 0.01 && wipe < 0.99 ? 1 : 0)
+                        }
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .padding(.horizontal, 16)
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("Saved to Photos").font(.subheadline.weight(.semibold))
+                    Text(note).font(.subheadline.weight(.semibold))
                 }
             }
         }
+        .onAppear {
+            guard before != nil else { return }
+            wipe = 1
+            withAnimation(.easeInOut(duration: 1.3).delay(0.35)) { wipe = 0 }
+        }
+    }
+}
+
+/// Numbered pose ideas, shown once the rings lock on a person.
+struct PoseStrip: View {
+    let model: AppModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("α  Pose ideas").font(.caption.weight(.semibold))
+                Spacer()
+                if !model.seriesActive {
+                    Button("Hide") { model.hidePoses() }.font(.caption).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(model.currentPoses.enumerated()), id: \.offset) { i, idea in
+                        Button { model.choosePose(i) } label: {
+                            VStack(spacing: 2) {
+                                PoseFigure(pose: idea.pose, color: i == model.poseIndex ? .mint : .white, line: 1.8).frame(width: 40, height: 44)
+                                Text("\(i + 1) \(idea.pose.name)").font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                                Text(idea.tip).font(.system(size: 9)).foregroundStyle(.white.opacity(0.7)).lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .padding(5).frame(width: 96, height: 98)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(i == model.poseIndex ? Color.mint : .clear, lineWidth: 1.5))
+                        }
+                        .foregroundStyle(.white)
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.7)))
+    }
+}
+
+/// "Next: …" between shots in a pose series.
+struct NextPoseCard: View {
+    let idea: PoseIdea
+    let countdown: Int?
+    var body: some View {
+        VStack(spacing: 6) {
+            PoseFigure(pose: idea.pose, color: .mint, line: 2.2).frame(width: 56, height: 62)
+            Text("Next: \(idea.pose.name)").font(.headline)
+            Text(idea.tip).font(.footnote).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center)
+            if let c = countdown { Text("Shooting in \(c)…").font(.caption.weight(.semibold)).foregroundStyle(.mint) }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.8)))
+        .foregroundStyle(.white)
     }
 }
 

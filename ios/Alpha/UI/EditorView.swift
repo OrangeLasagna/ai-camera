@@ -67,6 +67,10 @@ struct EditorView: View {
                             .overlay(Capsule().stroke(session.retouch ? Color.pink : .clear, lineWidth: 1.5))
                     }
                     .foregroundStyle(.white)
+                    toggleChip("AI light", icon: "sun.max", on: session.aiLight != nil, tint: .orange) {
+                        session.aiLight = session.aiLight == nil ? 0.6 : nil
+                    }
+                    toggleChip("Night lift", icon: "moon", on: session.nightLift, tint: .yellow) { session.nightLift.toggle() }
                     if let plan = session.plan {
                         ForEach(Array(plan.options.enumerated()), id: \.element.id) { i, o in
                             frameChip("\(nums[min(i, 3)]) \(o.title)", crop: o.crop)
@@ -112,6 +116,16 @@ struct EditorView: View {
         .onChange(of: comparing) { _, _ in rerender() }
     }
 
+    private func toggleChip(_ label: String, icon: String, on: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button { action(); status = ""; rerender() } label: {
+            Label(label, systemImage: icon).font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(Capsule().fill(on ? tint.opacity(0.3) : Color.white.opacity(0.08)))
+                .overlay(Capsule().stroke(on ? tint : .clear, lineWidth: 1.5))
+        }
+        .foregroundStyle(.white)
+    }
+
     private func frameChip(_ label: String, crop: NRect) -> some View {
         let on = abs(session.crop.x - crop.x) + abs(session.crop.y - crop.y) + abs(session.crop.w - crop.w) < 0.01
         return Button(label) { session.crop = crop; status = ""; rerender() }
@@ -147,6 +161,8 @@ struct EditorView: View {
         let amt = session.amount
         let c = session.crop
         let retouch = session.retouch && !comparing
+        let light = comparing ? nil : session.aiLight
+        let lift = session.nightLift && !comparing
         DispatchQueue.global(qos: .userInitiated).async {
             var img = base
             if c != .full {
@@ -154,7 +170,7 @@ struct EditorView: View {
                 let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
                 img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
             }
-            if retouch { img = FilterRenderer.shared.retouch(img) }
+            img = FilterRenderer.shared.enhance(img, aiLight: light, nightLift: lift, retouch: retouch).0
             let out = FilterRenderer.shared.apply(FilterLibrary.byId(fid), to: img, amount: amt, seed: 7)
             let ui = FilterRenderer.shared.cgImage(out).map { UIImage(cgImage: $0) }
             DispatchQueue.main.async { if token == renderToken { preview = ui } }
@@ -208,7 +224,8 @@ struct EditorView: View {
         saving = true
         let s = session
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = PhotoPipeline.process(data: s.data, filterId: s.filterId, amount: s.amount, crop: s.crop, retouch: s.retouch)
+            let out = PhotoPipeline.process(data: s.data, filterId: s.filterId, amount: s.amount, crop: s.crop, retouch: s.retouch,
+                                            nightLift: s.nightLift, aiLight: s.aiLight)
             DispatchQueue.main.async {
                 Task { @MainActor in
                     do {
@@ -218,10 +235,12 @@ struct EditorView: View {
                         // remember this edit in the album
                         if let id = session.albumId, var item = AlbumStore.shared.items.first(where: { $0.id == id }) {
                             item.filterId = s.filterId; item.amount = s.amount; item.crop = s.crop; item.retouch = s.retouch; item.why = s.why
+                            item.aiLight = s.aiLight; item.nightLift = s.nightLift
                             AlbumStore.shared.update(item, thumb: out.thumb)
                         } else {
                             let item = AlbumStore.shared.add(original: s.data, thumb: out.thumb, filterId: s.filterId, amount: s.amount,
-                                                             crop: s.crop, why: s.why, retouch: s.retouch, source: s.source == .library ? "library" : "camera")
+                                                             crop: s.crop, why: s.why, retouch: s.retouch, source: s.source == .library ? "library" : "camera",
+                                                             aiLight: s.aiLight, nightLift: s.nightLift)
                             session.albumId = item.id
                         }
                         model.albumVersion += 1

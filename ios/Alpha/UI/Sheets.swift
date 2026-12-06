@@ -58,6 +58,10 @@ struct OptionsSheet: View {
             parts.append(String(format: "Tip: %@ about %.1f m. %@", plan.distanceAction == "step_back" ? "step back" : "move closer", plan.distanceMeters, plan.distanceTip))
         }
         parts.append("Filter: \(FilterLibrary.byId(plan.filterId).name). \(plan.filterWhy)")
+        if abs(plan.exposureBias) >= 0.1 {
+            parts.append(String(format: "Exposure %@%.1f%@", plan.exposureBias > 0 ? "+" : "−", abs(plan.exposureBias),
+                                plan.exposureWhy.isEmpty ? "" : ": \(plan.exposureWhy)"))
+        }
         if !plan.note.isEmpty { parts.append(plan.note) }
         return parts.joined(separator: "  ·  ")
     }

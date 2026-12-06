@@ -133,6 +133,8 @@ struct VisionSnapshot {
     var stats = SceneStats()
     var category: SceneCategory = .scene
     var edges: [CGPoint] = []
+    /// Average brightness of the main person's face (0...1), for backlight detection.
+    var faceLuma: Double?
 
     var mainSubject: Subject? {
         if let p = person { return Subject(kind: .person, box: p.box, label: "person", head: p.head) }

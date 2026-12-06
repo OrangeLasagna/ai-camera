@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var haptics = AppSettings.haptics
     @State private var autoShoot = AppSettings.autoShoot
     @State private var retouchNew = AppSettings.retouchNew
+    @State private var aiLight = AppSettings.aiLight
+    @State private var poses = AppSettings.poses
     @State private var confirmClear = false
     @State private var albumCount = AlbumStore.shared.items.count
     @State private var heif = AppSettings.heif
@@ -66,7 +68,12 @@ struct SettingsView: View {
                     }
                     .onChange(of: autoShoot) { _, v in AppSettings.autoShoot = v }
                     Toggle("Haptic guidance", isOn: $haptics).onChange(of: haptics) { _, v in AppSettings.haptics = v }
+                    Toggle("Pose ideas and pose series", isOn: $poses).onChange(of: poses) { _, v in AppSettings.poses = v }
                 } header: { Text("Composition") } footer: { Text("How much room Alpha leaves around your subject, and how far it may zoom in when composing. With auto-shoot, Alpha takes the photo once the rings lock and you hold steady; tap the countdown to cancel. Tap anything in the viewfinder to make it your subject.") }
+
+                Section {
+                    Toggle("AI light for daytime portraits", isOn: $aiLight).onChange(of: aiLight) { _, v in AppSettings.aiLight = v }
+                } header: { Text("Light") } footer: { Text("When a face is darker than the scene (backlight, shade), the AI light chip appears and Alpha brightens the face and softens the skin after the shot. Tap the chip to skip it for one photo; switch it on or off later in the editor.") }
 
                 Section("Photos") {
                     Picker("Photo size", selection: $photoMP) {

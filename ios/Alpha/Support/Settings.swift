@@ -89,6 +89,16 @@ enum AppSettings {
         get { d.object(forKey: "haptics") == nil ? true : d.bool(forKey: "haptics") }
         set { d.set(newValue, forKey: "haptics") }
     }
+    /// Daytime AI light for faces darker than the scene (on by default).
+    static var aiLight: Bool {
+        get { d.object(forKey: "aiLight") == nil ? true : d.bool(forKey: "aiLight") }
+        set { d.set(newValue, forKey: "aiLight") }
+    }
+    /// Pose ideas and pose series for portraits (on by default).
+    static var poses: Bool {
+        get { d.object(forKey: "poses") == nil ? true : d.bool(forKey: "poses") }
+        set { d.set(newValue, forKey: "poses") }
+    }
     static var retouchNew: Bool {
         get { d.bool(forKey: "retouchNew") }
         set { d.set(newValue, forKey: "retouchNew") }

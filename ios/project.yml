@@ -53,3 +53,25 @@ targets:
         NSPhotoLibraryAddUsageDescription: Alpha saves your photos to your library.
         NSPhotoLibraryUsageDescription: Alpha opens photos you pick so it can suggest crops and filters.
         UIRequiredDeviceCapabilities: [arm64]
+  AlphaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AlphaTests
+    dependencies:
+      - target: Alpha
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.orangelasagna.alpha.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Alpha.app/Alpha
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  Alpha:
+    build:
+      targets:
+        Alpha: all
+        AlphaTests: [test]
+    test:
+      targets:
+        - AlphaTests

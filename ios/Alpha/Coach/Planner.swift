@@ -43,6 +43,11 @@ struct ShotPlan {
     var filterWhy: String
     var fromClaude: Bool
     var note: String = ""
+    /// Creative exposure Alpha applies while composing (EV, -1...1) and why.
+    var exposureBias: Double = 0
+    var exposureWhy: String = ""
+    /// Pose ideas for the person (empty when there's no person).
+    var poses: [PoseIdea] = []
 }
 
 enum PlannerError: LocalizedError {
@@ -95,6 +100,10 @@ enum Planner {
     Never choose black and white.
     The filter "why" names the subject and what the filter does, e.g. "Cool thin haze and soft grain for the woman in the pink knit, a millennium digicam feel."
 
+    EXPOSURE: choose a creative exposure bias from -1.0 to 1.0 (EV) that the app applies while composing, on top of auto-exposure: about -0.7 to -0.3 for moody cafés, restaurants, bars and dim interiors where darkness is part of the mood (keep lamps and faces readable); about +0.3 to +0.7 for a backlit person or a face in shade against bright sky; about +0.3 for beaches, snow and airy pastel scenes; 0 when auto-exposure is right. At night never go above +0.3. "why" is one short phrase, e.g. "keeps the café moody".
+
+    POSES (only when there is a person, otherwise an empty list): pick 3 to 5 pose ids from the pose catalogue that suit this person, what they're doing (standing, sitting, holding a drink) and the spot (railing, wall, window, table, sun, street), ordered best first, starting with easy natural ones. Each tip is under 10 words, specific to the scene, e.g. "Rest your arm on the red railing, look at the lake".
+
     TEXT: plain friendly English, short (under 20 words), specific to what you see. Titles combine cut and placement, e.g. "7/10 body, left third", "9/10 body, centred". The option "why" says what the composition achieves, e.g. "The blue scarf becomes the clear focal point with the window light behind her."
     If night is true: hold-still tips; frame around the light sources; avoid big empty dark areas.
     Reply only with the JSON object described by the schema.
@@ -106,7 +115,7 @@ enum Planner {
     """
 
     /// JSON schema for structured outputs (every object closed, every field required).
-    private static var schema: [String: Any] {
+    static var schema: [String: Any] {
         let ids = FilterLibrary.all.map { $0.id }.filter { $0 != "original" }
         func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
         func en(_ v: [String], _ d: String = "") -> [String: Any] { d.isEmpty ? ["type": "string", "enum": v] : ["type": "string", "enum": v, "description": d] }
@@ -131,14 +140,19 @@ enum Planner {
         let options: [String: Any] = ["type": "array", "items": option, "description": "1 to 4 options"]
         let best: [String: Any] = ["type": "integer", "description": "index of the recommended option"]
         let filter = obj(["id": en(ids), "strength": ["type": "number", "description": "0.5 to 1"] as [String: Any], "why": str("one sentence naming the subject")])
-        return obj(["scene": scene, "distance": distance, "options": options, "best": best, "filter": filter])
+        let exposure = obj(["bias": ["type": "number", "description": "-1.0 to 1.0 EV"] as [String: Any], "why": str("short phrase")])
+        let pose = obj(["id": en(PoseLibrary.ids), "tip": str("under 10 words, specific to this scene")])
+        let poses: [String: Any] = ["type": "array", "items": pose, "description": "3 to 5 poses, or empty when there is no person"]
+        return obj(["scene": scene, "distance": distance, "options": options, "best": best, "filter": filter, "exposure": exposure, "poses": poses])
     }
 
-    static func planWithClaude(jpeg: Data, context: [String: Any], photoMode: Bool = false) async throws -> ShotPlan {
+    /// The Messages API request body (structured JSON output; no forced tool use, which Sonnet/Opus 5.5 reject).
+    static func requestBody(jpeg: Data, context: [String: Any], photoMode: Bool = false) -> [String: Any] {
         let catalogue = FilterLibrary.all.filter { $0.id != "original" }.map { "- \($0.id) (\($0.name)): \($0.look)" }.joined(separator: "\n")
         let ctxData = (try? JSONSerialization.data(withJSONObject: context, options: [.sortedKeys])) ?? Data()
         let ctx = String(data: ctxData, encoding: .utf8) ?? "{}"
-        let text = "On-device detections for this frame (boxes normalised, may be imperfect):\n\(ctx)\n\nFilter catalogue:\n\(catalogue)\n\nReply with the plan as JSON."
+        let poseList = PoseLibrary.all.map { "- \($0.id): \($0.name)" }.joined(separator: "\n")
+        let text = "On-device detections for this frame (boxes normalised, may be imperfect):\n\(ctx)\n\nFilter catalogue:\n\(catalogue)\n\nPose catalogue:\n\(poseList)\n\nReply with the plan as JSON."
         let source: [String: String] = ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]
         let imagePart: [String: Any] = ["type": "image", "source": source]
         let textPart: [String: Any] = ["type": "text", "text": text]
@@ -147,9 +161,13 @@ enum Planner {
         body["model"] = AppSettings.model
         body["max_tokens"] = 4000
         body["system"] = photoMode ? system + photoMode_ : system
-        // Sonnet/Opus 5.5 don't allow forced tool use, so ask for structured JSON output instead.
         body["output_config"] = ["format": ["type": "json_schema", "schema": schema] as [String: Any]]
         body["messages"] = [message]
+        return body
+    }
+
+    static func planWithClaude(jpeg: Data, context: [String: Any], photoMode: Bool = false) async throws -> ShotPlan {
+        let body = requestBody(jpeg: jpeg, context: context, photoMode: photoMode)
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.timeoutInterval = 45
@@ -302,12 +320,24 @@ enum Planner {
         }
         var fid = (filter["id"] as? String ?? "clean_natural").lowercased()
         if FilterLibrary.byId(fid).id == "original" { fid = "clean_natural" }
-        return ShotPlan(category: scene["category"] as? String ?? "scene", subject: scene["subject"] as? String ?? "the scene",
+        let exp = p["exposure"] as? [String: Any] ?? [:]
+        var poseIdeas: [PoseIdea] = []
+        for item in (p["poses"] as? [[String: Any]] ?? []).prefix(5) {
+            let id = (item["id"] as? String ?? "").lowercased()
+            guard PoseLibrary.ids.contains(id), !poseIdeas.contains(where: { $0.id == id }) else { continue }
+            let tip = (item["tip"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            poseIdeas.append(PoseIdea(id: id, tip: tip.isEmpty ? PoseLibrary.byId(id).tip : tip))
+        }
+        var plan = ShotPlan(category: scene["category"] as? String ?? "scene", subject: scene["subject"] as? String ?? "the scene",
                         light: scene["light"] as? String ?? "", distanceAction: dist["action"] as? String ?? "ok",
                         distanceMeters: num(dist["meters"], 0), distanceTip: dist["tip"] as? String ?? "",
                         options: options, best: min(options.count - 1, max(0, Int(num(p["best"], 0)))),
                         filterId: fid, filterStrength: min(1, max(0.4, num(filter["strength"], 0.85))),
                         filterWhy: filter["why"] as? String ?? "", fromClaude: true)
+        plan.exposureBias = min(1, max(-1, num(exp["bias"], 0)))
+        plan.exposureWhy = exp["why"] as? String ?? ""
+        plan.poses = poseIdeas
+        return plan
     }
 
     // MARK: on-device fallback
@@ -416,7 +446,28 @@ enum Planner {
             if !p.feet && d < 1.6 { action = "step_back"; meters = 2.0 - d; tip = "Give them more space so there are more ways to frame." }
             else if d > 5 { action = "step_closer"; meters = d - 3.5; tip = "Get closer so they stand out from the background." }
         }
-        return ShotPlan(category: cat.rawValue, subject: cat.subjectWord, light: "", distanceAction: action, distanceMeters: meters, distanceTip: tip,
-                        options: options, best: 0, filterId: pick.id, filterStrength: pick.strength, filterWhy: pick.why, fromClaude: false)
+        var plan = ShotPlan(category: cat.rawValue, subject: cat.subjectWord, light: "", distanceAction: action, distanceMeters: meters, distanceTip: tip,
+                            options: options, best: 0, filterId: pick.id, filterStrength: pick.strength, filterWhy: pick.why, fromClaude: false)
+        let ex = autoExposure(v, night: night)
+        plan.exposureBias = ex.0
+        plan.exposureWhy = ex.1
+        if let p = v.person {
+            var sitting = false
+            if let l = p.lines, l.kneeSeen { sitting = l.knee - l.hip < 0.9 * l.unit }
+            plan.poses = PoseLibrary.suggest(labels: v.labels, sitting: sitting)
+        }
+        return plan
+    }
+
+    /// On-device creative exposure: lift a darker face, keep moody interiors moody, brighten airy scenes.
+    static func autoExposure(_ v: VisionSnapshot, night: Bool) -> (Double, String) {
+        let L = v.labels.joined(separator: " ").lowercased()
+        if night { return (0, "") }
+        if v.person != nil, let f = v.faceLuma, v.stats.luma - f > 0.12 { return (0.5, "lifts the face against the bright background") }
+        if v.stats.luma < 0.35 && ["restaurant", "bar", "cafe", "candle", "interior", "room"].contains(where: { L.contains($0) }) {
+            return (-0.4, "keeps the room moody")
+        }
+        if ["beach", "snow", "sand"].contains(where: { L.contains($0) }) { return (0.3, "keeps it bright and airy") }
+        return (0, "")
     }
 }

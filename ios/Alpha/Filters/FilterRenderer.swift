@@ -173,29 +173,109 @@ final class FilterRenderer {
     // MARK: light retouch
 
     /// Subtle skin smoothing and face brightening, masked to the faces Vision finds.
-    /// Night portraits: lift the person a little (face and body) and very gently soften the background,
-    /// so they stand out like Doka's night shots without washing out the dark scene.
-    func nightLift(_ image: CIImage) -> CIImage {
+    /// Soft-edged person cut-out (white = person), or nil when there's no person.
+    func personMask(_ image: CIImage) -> CIImage? {
         let ext = image.extent
         let req = VNGeneratePersonSegmentationRequest()
         req.qualityLevel = .balanced
         req.outputPixelFormat = kCVPixelFormatType_OneComponent8
         try? VNImageRequestHandler(ciImage: image, options: [:]).perform([req])
-        guard let buf = req.results?.first?.pixelBuffer else { return image }
+        guard let buf = req.results?.first?.pixelBuffer else { return nil }
         var mask = CIImage(cvPixelBuffer: buf)
-        // No person in the shot: leave it alone.
         var px = [UInt8](repeating: 0, count: 4)
         let avg = mask.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: mask.extent)])
-        context.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
-        if px[0] < 6 { return image }
+        context.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(origin: avg.extent.origin, size: CGSize(width: 1, height: 1)), format: .RGBA8, colorSpace: nil)
+        if px[0] < 6 { return nil }
         mask = mask.transformed(by: CGAffineTransform(scaleX: ext.width / mask.extent.width, y: ext.height / mask.extent.height))
             .transformed(by: CGAffineTransform(translationX: ext.minX, y: ext.minY))
         // Feather the edge so there is no halo.
-        mask = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(ext.width) * 0.006).cropped(to: ext)
+        return mask.clampedToExtent().applyingGaussianBlur(sigma: Double(ext.width) * 0.006).cropped(to: ext)
+    }
+
+    /// Night portraits: lift the person a little (face and body) and very gently soften the background,
+    /// so they stand out like Doka's night shots without washing out the dark scene.
+    func nightLift(_ image: CIImage) -> (CIImage, Bool) {
+        let ext = image.extent
+        guard let mask = personMask(image) else { return (image, false) }
         let lifted = image.applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.28])
             .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.25, "inputHighlightAmount": 1.0])
         let background = image.clampedToExtent().applyingGaussianBlur(sigma: Double(ext.width) * 0.0025).cropped(to: ext)
-        return lifted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask]).cropped(to: ext)
+        return (lifted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask]).cropped(to: ext), true)
+    }
+
+    /// Daytime AI light for a face darker than the scene (backlight, shade): brighter shadows on the person
+    /// only, softer skin with eyes, brows and lips kept sharp, texture kept. strength 0...1.
+    func aiLight(_ image: CIImage, strength: Double) -> (CIImage, Bool) {
+        let ext = image.extent
+        let k = min(1, max(0, strength))
+        guard k > 0.02 else { return (image, false) }
+        var out = image
+        var applied = false
+        // 1. Brighter shadows on the person only.
+        if let mask = personMask(image) {
+            let lifted = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.25 + 0.4 * k, "inputHighlightAmount": 1.0])
+                .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.1 + 0.25 * k])
+            out = lifted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask]).cropped(to: ext)
+            applied = true
+        }
+        // 2. Softer skin, keeping eyes, brows and lips sharp.
+        let req = VNDetectFaceLandmarksRequest()
+        try? VNImageRequestHandler(ciImage: image, options: [:]).perform([req])
+        guard let faces = req.results, !faces.isEmpty else { return (out, applied) }
+        let faceW = faces.map { $0.boundingBox.width * ext.width }.sorted()[faces.count / 2]
+        let smooth = out.clampedToExtent().applyingGaussianBlur(sigma: Double(faceW) * 0.01).cropped(to: ext)
+        let softened = out.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: smooth, kCIInputTimeKey: 0.2 + 0.2 * k])
+        var mask: CIImage?
+        func spot(_ c: CGPoint, _ r: CGFloat, inner: CGFloat, white: Bool) -> CIImage? {
+            CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: c.x, y: c.y), "inputRadius0": r * inner, "inputRadius1": r,
+                "inputColor0": white ? CIColor.white : CIColor.black,
+                "inputColor1": white ? CIColor(red: 0, green: 0, blue: 0, alpha: 0) : CIColor(red: 0, green: 0, blue: 0, alpha: 0),
+            ])?.outputImage?.cropped(to: ext)
+        }
+        for f in faces {
+            let b = f.boundingBox
+            let c = CGPoint(x: ext.minX + b.midX * ext.width, y: ext.minY + b.midY * ext.height)
+            let r = max(b.width * ext.width, b.height * ext.height)
+            guard var faceMask = spot(c, r * 0.8, inner: 0.5, white: true) else { continue }
+            // Keep features sharp: black spots over eyes, brows and lips.
+            if let lm = f.landmarks {
+                let regions = [lm.leftEye, lm.rightEye, lm.leftEyebrow, lm.rightEyebrow, lm.outerLips].compactMap { $0 }
+                for region in regions {
+                    let pts = region.pointsInImage(imageSize: ext.size)
+                    guard !pts.isEmpty else { continue }
+                    let xs = pts.map { $0.x }, ys = pts.map { $0.y }
+                    let cc = CGPoint(x: ext.minX + (xs.min()! + xs.max()!) / 2, y: ext.minY + (ys.min()! + ys.max()!) / 2)
+                    let rr = max(xs.max()! - xs.min()!, ys.max()! - ys.min()!) * 0.75 + r * 0.02
+                    if let dot = spot(cc, rr, inner: 0.6, white: false) {
+                        faceMask = dot.applyingFilter("CISourceOverCompositing", parameters: [kCIInputBackgroundImageKey: faceMask]).cropped(to: ext)
+                    }
+                }
+            }
+            mask = mask.map { faceMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]).cropped(to: ext) } ?? faceMask
+        }
+        guard let m = mask else { return (out, applied) }
+        let black = CIImage(color: .black).cropped(to: ext)
+        let solidMask = m.applyingFilter("CISourceOverCompositing", parameters: [kCIInputBackgroundImageKey: black]).cropped(to: ext)
+        return (softened.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: out, kCIInputMaskImageKey: solidMask]).cropped(to: ext), true)
+    }
+
+    /// AI light, night lift and retouch in one place (same order everywhere: camera, editor, previews).
+    func enhance(_ image: CIImage, aiLight light: Double?, nightLift night: Bool, retouch: Bool) -> (CIImage, [String]) {
+        var img = image
+        var labels: [String] = []
+        if let k = light {
+            let r = aiLight(img, strength: k)
+            img = r.0
+            if r.1 { labels += ["Softer skin", "Brighter shadows", "Detail kept"] }
+        }
+        if night {
+            let r = nightLift(img)
+            img = r.0
+            if r.1 { labels += ["Face lifted", "Background softened"] }
+        }
+        if retouch { img = self.retouch(img) }
+        return (img, labels)
     }
 
     func retouch(_ image: CIImage) -> CIImage {

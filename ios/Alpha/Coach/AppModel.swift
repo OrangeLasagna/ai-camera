@@ -113,6 +113,8 @@ struct EditorSession: Identifiable {
     var why: String = ""
     var retouch = false
     var albumId: String?
+    var aiLight: Double? = nil
+    var nightLift = false
 }
 
 @Observable
@@ -188,9 +190,26 @@ final class AppModel {
     var autoShotCancelled = false
     @ObservationIgnored private var autoShootTask: Task<Void, Never>?
 
+    // AI light (daytime portraits with a face darker than the scene)
+    var aiLightLive = false
+    var aiLightSkip = false
+    @ObservationIgnored private var aiDiff = 0.0
+    var aiLightStrength: Double { min(1, max(0.3, (aiDiff - 0.05) / 0.25)) }
+    var aiLightWillApply: Bool { AppSettings.aiLight && aiLightLive && !aiLightSkip && !night }
+
+    // pose ideas and pose series
+    var poseIndex = 0
+    var seriesActive = false
+    var seriesShots = 0
+    var poseHidden = false
+    var poseCard: PoseIdea?
+
     // capture
     var flashOverlay = false
     var shotPreview: UIImage?
+    var shotBefore: UIImage?
+    var shotLabels: [String] = []
+    var shotNote = "Saved to Photos"
     var flash = FlashSetting(rawValue: UserDefaults.standard.string(forKey: "flash") ?? "auto") ?? .auto {
         didSet { UserDefaults.standard.set(flash.rawValue, forKey: "flash") }
     }
@@ -365,6 +384,7 @@ final class AppModel {
         let now = Date()
         followChosenPerson(s)
         updateNight(s)
+        updateAILight(s)
         if mode == .live || mode == .distance { autoPick(s, now) }
         switch mode {
         case .live: break
@@ -573,10 +593,12 @@ final class AppModel {
     }
 
     /// After a coached shot: forget the old plan and start fresh (no automatic re-analysis until the scene changes).
-    private func resetAfterShot() {
+    private func resetAfterShot(shots: Int = 1) {
         hapticTask?.cancel()
         stopAutoShoot(resetCancel: true)
         camera.setPointOfInterest(nil, mirrored: false)
+        camera.setExposureBias(0)
+        endSeries()
         guard mode != .live else { return }
         whyTask?.cancel()
         planTask?.cancel()
@@ -592,13 +614,17 @@ final class AppModel {
         holdSince = nil
         distHist = []
         card = DistanceCardState()
-        show(toast: "Saved. Point at your next shot and tap Start composing, or tap Exit composing.")
+        show(toast: shots > 1 ? "Pose series done: \(shots) photos saved. Point at your next shot, or tap Exit composing."
+                              : "Saved. Point at your next shot and tap Start composing, or tap Exit composing.")
     }
 
     func exitCoach() {
         hapticTask?.cancel()
         stopAutoShoot(resetCancel: true)
         camera.setPointOfInterest(nil, mirrored: false)
+        camera.setExposureBias(0)
+        endSeries()
+        aiLightSkip = false
         planTask?.cancel()
         whyTask?.cancel()
         stopRegionTracking()
@@ -791,6 +817,12 @@ final class AppModel {
         lockCandidateSince = nil
         outlierFrames = 0
         stopAutoShoot(resetCancel: true)
+        endSeries()
+        // Alpha's creative exposure for this scene (never bright at night).
+        if let plan {
+            let ev = night ? min(0.3, plan.exposureBias) : plan.exposureBias
+            camera.setExposureBias(Float(ev))
+        }
         startHaptics()
         let how = g.regionMode ? "Slowly turn the phone until the ring sits on the crosshair."
             : "Keep the phone where it is and turn your wrist so the crosshair meets the coloured ring."
@@ -980,7 +1012,13 @@ final class AppModel {
         let s = zoom / max(0.1, g.baseZoom)
         let t = CGPoint(x: 0.5 + g.offset.x * s, y: 0.5 + g.offset.y * s)
         guard t.x > 0.05, t.x < 0.95, t.y > 0.05, t.y < 0.95 else { return nil }
+        return Self.correctionCrop(anchor: a, target: t)
+    }
+
+    /// Smallest extra crop (same aspect) that moves `anchor` onto `target`; nil if not needed or over 16%.
+    static func correctionCrop(anchor a: CGPoint, target t: CGPoint) -> NRect? {
         let ax = Double(a.x), ay = Double(a.y), tx = Double(t.x), ty = Double(t.y)
+        guard tx > 0.05, tx < 0.95, ty > 0.05, ty < 0.95, ax > 0, ax < 1, ay > 0, ay < 1 else { return nil }
         guard abs(ax - tx) > 0.006 || abs(ay - ty) > 0.006 else { return nil }
         let k = min(1, ax / tx, (1 - ax) / (1 - tx), ay / ty, (1 - ay) / (1 - ty))
         guard k >= 0.84, k < 0.995 else { return nil }
@@ -1046,19 +1084,119 @@ final class AppModel {
         unlockSince = nil
         locked = false
         stopAutoShoot(resetCancel: true)
+        endSeries()
         stopRegionTracking()
         guide = nil
         showOptions()
+    }
+
+    // MARK: AI light
+
+    /// Face noticeably darker than the scene in daylight (backlight, shade) → AI light will brighten it.
+    private func updateAILight(_ s: VisionSnapshot) {
+        guard !night, s.person != nil, let f = s.faceLuma else {
+            if s.person == nil || night { aiLightLive = false; aiDiff = 0 }
+            return
+        }
+        let diff = s.stats.luma - f
+        aiDiff += (diff - aiDiff) * 0.3
+        if !aiLightLive && (aiDiff > 0.12 || (f < 0.3 && s.stats.luma > 0.45)) { aiLightLive = true }
+        else if aiLightLive && aiDiff < 0.07 && !(f < 0.27 && s.stats.luma > 0.45) { aiLightLive = false }
+    }
+
+    /// Tapped the AI light chip: explain, and offer to skip it for this photo (or turn it back on).
+    func aiLightTapped() {
+        if aiLightSkip {
+            aiLightSkip = false
+            show(toast: "AI light is back on for this shot.")
+            return
+        }
+        let face = max(0.02, snap.faceLuma ?? 0.3), scene = max(face, snap.stats.luma)
+        let stops = (2.2 * log2(scene / face) * 2).rounded() / 2
+        let num = stops == stops.rounded() ? "\(Int(stops))" : String(format: "%.1f", stops)
+        let amount = stops >= 1 ? "about \(num) \(stops == 1 ? "stop" : "stops")" : "a little"
+        show(toast: "The face is \(amount) darker than the scene, so I'll brighten it and soften the skin after the shot.",
+             action: "Not this time") { [weak self] in
+            guard let self else { return }
+            self.aiLightSkip = true
+            self.show(toast: "AI light is off for this shot. Tap the chip to turn it back on.")
+        }
+    }
+
+    // MARK: pose series
+
+    var currentPoses: [PoseIdea] { plan?.poses ?? [] }
+
+    /// Pose strip shows once the rings lock on a person (and throughout a pose series).
+    var poseStripVisible: Bool {
+        AppSettings.poses && mode == .guide && (locked || seriesActive) && guide?.subjectKind == .person && !currentPoses.isEmpty && !poseHidden
+    }
+
+    func choosePose(_ i: Int) {
+        guard currentPoses.indices.contains(i) else { return }
+        poseIndex = i
+    }
+
+    /// After a coached shot: next pose with the same framing, or finish.
+    private func afterCoachedShot() {
+        let poses = currentPoses
+        if AppSettings.poses, mode == .guide, locked, guide?.subjectKind == .person, poses.count > 1, poseIndex + 1 < poses.count {
+            seriesShots += 1
+            seriesActive = true
+            poseIndex += 1
+            showNextPose()
+            startAutoShoot(minSeconds: 3)
+        } else {
+            resetAfterShot(shots: seriesShots + 1)
+        }
+    }
+
+    private func showNextPose() {
+        guard currentPoses.indices.contains(poseIndex) else { return }
+        let p = currentPoses[poseIndex]
+        poseCard = p
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if self?.poseCard == p { self?.poseCard = nil }
+        }
+    }
+
+    func skipPose() {
+        guard seriesActive || locked else { return }
+        if poseIndex + 1 < currentPoses.count {
+            poseIndex += 1
+            seriesActive = true
+            showNextPose()
+            stopAutoShoot(resetCancel: false)
+            startAutoShoot(minSeconds: 3)
+        } else {
+            finishSeries()
+        }
+    }
+
+    func finishSeries() {
+        let shots = seriesShots
+        if shots > 0 { resetAfterShot(shots: shots) } else { endSeries() }
+    }
+
+    func hidePoses() { poseHidden = true }
+
+    private func endSeries() {
+        seriesActive = false
+        seriesShots = 0
+        poseIndex = 0
+        poseCard = nil
+        poseHidden = false
     }
 
     // MARK: auto-shoot
 
     /// After a lock, wait a moment, then count down and take the photo by itself.
     /// The countdown pauses on a brief wobble and restarts if the framing is lost for 0.3 s.
-    private func startAutoShoot() {
+    private func startAutoShoot(minSeconds: Double = 0) {
         autoShootTask?.cancel()
         autoShotProgress = nil
-        let secs = AppSettings.autoShoot
+        let secs = AppSettings.autoShoot > 0 ? max(AppSettings.autoShoot, minSeconds) : 0
         guard secs > 0, !autoShotCancelled else { return }
         let settle = 0.4
         autoShootTask = Task { @MainActor [weak self] in
@@ -1174,7 +1312,10 @@ final class AppModel {
         let planCopy = plan
         let wasCoaching = mode == .guide || mode == .options
         let fixCrop = correctionCrop()
-        let lift = night && !flashWillFire && (portraitNow || chosen == .person)
+        let hasPerson = portraitNow || chosen == .person
+        let lift = (night || fid == "night_natural") && !flashWillFire && hasPerson
+        let light: Double? = aiLightWillApply && hasPerson ? aiLightStrength : nil
+        aiLightSkip = false
         camera.capture(flash: effectiveFlash) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -1190,7 +1331,9 @@ final class AppModel {
                 }
                 let retouch = AppSettings.retouchNew
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: fixCrop, retouch: retouch, nightLift: lift && !shot.flashFired)
+                    let useLift = lift && !shot.flashFired
+                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: fixCrop, retouch: retouch,
+                                                    nightLift: useLift, aiLight: light)
                     DispatchQueue.main.async {
                         Task { @MainActor in
                             do {
@@ -1199,17 +1342,25 @@ final class AppModel {
                                                                  original: (fid == "original" || AppSettings.keepOriginal) ? data : nil)
                                 }
                                 self.lastThumb = out.thumb
-                                let item = AlbumStore.shared.add(original: data, thumb: out.thumb, filterId: fid, amount: amt, crop: fixCrop ?? .full, why: why, retouch: retouch, source: "camera")
+                                let usedLight = out.labels.contains("Brighter shadows") ? light : nil
+                                let usedLift = out.labels.contains("Face lifted")
+                                let item = AlbumStore.shared.add(original: data, thumb: out.thumb, filterId: fid, amount: amt, crop: fixCrop ?? .full,
+                                                                 why: why, retouch: retouch, source: "camera", aiLight: usedLight, nightLift: usedLift)
                                 self.albumVersion += 1
-                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, crop: fixCrop ?? .full, plan: planCopy, why: why, retouch: retouch, albumId: item.id)
+                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, crop: fixCrop ?? .full, plan: planCopy,
+                                                              why: why, retouch: retouch, albumId: item.id, aiLight: usedLight, nightLift: usedLift)
                                 if let pv = out.preview {
                                     self.shotPreview = pv
+                                    self.shotBefore = out.before
+                                    self.shotLabels = out.labels
+                                    self.shotNote = out.labels.isEmpty && hasPerson && !self.night ? "Saved · no light fix needed" : "Saved to Photos"
+                                    let secs: UInt64 = out.before != nil ? 2_600_000_000 : 1_400_000_000
                                     Task { @MainActor [weak self] in
-                                        try? await Task.sleep(nanoseconds: 1_400_000_000)
-                                        if self?.shotPreview === pv { self?.shotPreview = nil }
+                                        try? await Task.sleep(nanoseconds: secs)
+                                        if self?.shotPreview === pv { self?.shotPreview = nil; self?.shotBefore = nil }
                                     }
                                 }
-                                if wasCoaching { self.resetAfterShot() }
+                                if wasCoaching { self.afterCoachedShot() }
                             } catch {
                                 self.show(toast: "Couldn't save to Photos: \(error.localizedDescription). Allow Photos access in Settings.")
                             }
@@ -1228,7 +1379,8 @@ final class AppModel {
     func editorSession(for item: AlbumItem) -> EditorSession? {
         guard let data = AlbumStore.shared.original(item) else { return nil }
         return EditorSession(data: data, source: item.source == "library" ? .library : .capture, filterId: item.filterId,
-                             amount: item.amount, crop: item.crop, why: item.why, retouch: item.retouch, albumId: item.id)
+                             amount: item.amount, crop: item.crop, why: item.why, retouch: item.retouch, albumId: item.id,
+                             aiLight: item.aiLight, nightLift: item.nightLift ?? false)
     }
 
     func openLibraryPhoto(_ data: Data) {
@@ -1238,9 +1390,10 @@ final class AppModel {
 
 /// Full-resolution processing and saving.
 enum PhotoPipeline {
-    struct Output { var data: Data?; var thumb: UIImage?; var preview: UIImage? }
+    struct Output { var data: Data?; var thumb: UIImage?; var preview: UIImage?; var before: UIImage? = nil; var labels: [String] = [] }
 
-    static func process(data: Data, filterId: String, amount: Double, crop: NRect?, retouch: Bool = false, nightLift: Bool = false) -> Output {
+    static func process(data: Data, filterId: String, amount: Double, crop: NRect?, retouch: Bool = false,
+                        nightLift: Bool = false, aiLight: Double? = nil) -> Output {
         let r = FilterRenderer.shared
         guard var img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return Output() }
         var meta: [String: Any] = [:]
@@ -1252,21 +1405,25 @@ enum PhotoPipeline {
             let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
             img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
         }
-        if nightLift || filterId == "night_natural" { img = r.nightLift(img) }
-        if retouch { img = r.retouch(img) }
-        var out = r.apply(FilterLibrary.byId(filterId), to: img, amount: amount, seed: 7)
+        let filter = FilterLibrary.byId(filterId)
+        let base = img
+        let enhanced = r.enhance(img, aiLight: aiLight, nightLift: nightLift, retouch: retouch)
+        var out = r.apply(filter, to: enhanced.0, amount: amount, seed: 7)
         if AppSettings.watermark { out = r.watermark(out) }
         let encoded = r.encode(out, metadata: meta, heif: AppSettings.heif)
         let s = 240 / out.extent.width
         let thumb = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s, y: s))).map { UIImage(cgImage: $0) }
         let s2 = 1080 / max(out.extent.width, out.extent.height)
-        let preview = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s2, y: s2))).map { UIImage(cgImage: $0) }
-        return Output(data: encoded, thumb: thumb, preview: preview)
-    }
-
-    enum SaveError: LocalizedError {
-        case denied
-        var errorDescription: String? { "Photos access is off" }
+        var preview = r.cgImage(out.transformed(by: CGAffineTransform(scaleX: s2, y: s2))).map { UIImage(cgImage: $0) }
+        var before: UIImage?
+        if !enhanced.1.isEmpty {
+            // Before/after pair for the wipe, both made at preview size the same way so only the enhancement differs.
+            let small = base.transformed(by: CGAffineTransform(scaleX: s2, y: s2))
+            before = r.cgImage(r.apply(filter, to: retouch ? r.retouch(small) : small, amount: amount, seed: 7)).map { UIImage(cgImage: $0) }
+            let after = r.enhance(small, aiLight: aiLight, nightLift: nightLift, retouch: retouch).0
+            preview = r.cgImage(r.apply(filter, to: after, amount: amount, seed: 7)).map { UIImage(cgImage: $0) } ?? preview
+        }
+        return Output(data: encoded, thumb: thumb, preview: preview, before: before, labels: enhanced.1)
     }
 
     static func save(edited: Data?, original: Data?) async throws {

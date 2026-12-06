@@ -11,6 +11,9 @@ struct AlbumItem: Codable, Identifiable, Equatable {
     var why: String
     var retouch: Bool
     var source: String          // "camera" or "library"
+    /// AI light strength used (nil = not used) and whether the night lift was used. Optional so older albums still load.
+    var aiLight: Double? = nil
+    var nightLift: Bool? = nil
 }
 
 /// Stores originals and thumbnails in the app's Documents/Album folder. Keeps the most recent 50.
@@ -41,9 +44,9 @@ final class AlbumStore {
 
     @discardableResult
     func add(original: Data, thumb: UIImage?, filterId: String, amount: Double, crop: NRect = .full,
-             why: String = "", retouch: Bool = false, source: String) -> AlbumItem {
+             why: String = "", retouch: Bool = false, source: String, aiLight: Double? = nil, nightLift: Bool = false) -> AlbumItem {
         let item = AlbumItem(id: UUID().uuidString, date: Date(), filterId: filterId, amount: amount, crop: crop,
-                             why: why, retouch: retouch, source: source)
+                             why: why, retouch: retouch, source: source, aiLight: aiLight, nightLift: nightLift)
         try? original.write(to: originalURL(item.id), options: .atomic)
         if let t = thumb, let j = t.jpegData(compressionQuality: 0.8) { try? j.write(to: thumbURL(item.id), options: .atomic) }
         items.insert(item, at: 0)
