@@ -104,6 +104,12 @@ final class VisionEngine {
                 let x0 = min(p.box.x, best.x), y0 = min(p.box.y, best.y)
                 let x1 = max(p.box.x + p.box.w, best.x + best.w), y1 = max(p.box.y + p.box.h, best.y + best.h)
                 q.box = NRect(x: max(0, x0), y: max(0, y0), w: min(1, x1) - max(0, x0), h: min(1, y1) - max(0, y0))
+                if var l = q.lines {
+                    let top = Double(best.y)
+                    if top < l.eye - 0.4 * l.unit && top > l.eye - 1.1 * l.unit { l.top = top }
+                    l.left = min(l.left, Double(best.x)); l.right = max(l.right, Double(best.x + best.w))
+                    q.lines = l
+                }
             }
             return q
         }
@@ -157,7 +163,26 @@ final class VisionEngine {
             if let ls = p(.leftShoulder), let rs = p(.rightShoulder) { lift = Double(abs(ls.x - rs.x)) * aspect * 0.6 }
             head = CGPoint(x: nk.x, y: max(0, nk.y - CGFloat(lift)))
         }
-        return PersonInfo(box: NRect(x: x0, y: y0, w: x1 - x0, h: y1 - y0), head: head, cut: cut, facing: facing, distance: dist, feet: feet)
+        // Body lines for exact portrait cuts (eye line, shoulders, hips, knees, ankles).
+        var lines: BodyLines?
+        let eyeP = mid(p(.leftEye), p(.rightEye)) ?? p(.nose).map { CGPoint(x: $0.x, y: $0.y - 0.01) }
+        let shP = mid(p(.leftShoulder), p(.rightShoulder)) ?? neck
+        if let e = eyeP, let sh = shP, sh.y > e.y + 0.01 {
+            let eye = Double(e.y)
+            let u = Double(sh.y - e.y)
+            let hipP = mid(p(.leftHip), p(.rightHip)) ?? p(.root)
+            let kneeP = mid(p(.leftKnee), p(.rightKnee)) ?? p(.leftKnee) ?? p(.rightKnee)
+            let ankleP = mid(p(.leftAnkle), p(.rightAnkle)) ?? p(.leftAnkle) ?? p(.rightAnkle)
+            let hip = hipP.map { Double($0.y) } ?? eye + 3.5 * u
+            let knee = kneeP.map { Double($0.y) } ?? hip + 1.8 * u
+            let ankle = ankleP.map { Double($0.y) } ?? knee + max(1.2 * u, (knee - hip) * 1.0)
+            var cx = Double(e.x)
+            if let hp = hipP { cx = (Double(e.x) + Double(sh.x) + Double(hp.x)) / 3 } else { cx = (Double(e.x) + Double(sh.x)) / 2 }
+            lines = BodyLines(top: eye - 0.62 * u, eye: eye, unit: u, shoulder: Double(sh.y), hip: hip, knee: max(hip + 0.3 * u, knee),
+                              ankle: max(knee + 0.3 * u, ankle), centerX: cx, left: Double(x0), right: Double(x1),
+                              kneeSeen: kneeP != nil, ankleSeen: ankleP != nil)
+        }
+        return PersonInfo(box: NRect(x: x0, y: y0, w: x1 - x0, h: y1 - y0), head: head, cut: cut, facing: facing, distance: dist, feet: feet, lines: lines)
     }
 
     private static func salientBox(_ req: VNGenerateAttentionBasedSaliencyImageRequest) -> NRect? {

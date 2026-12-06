@@ -10,9 +10,15 @@ struct ShotOption: Identifiable {
     var tilt: String
     var tip: String
     var why: String
+    /// Portrait options: the cut and placement. The app computes the exact crop from the pose.
+    var cut: PortraitCut? = nil
+    var place: Placement? = nil
+    /// True once `box` holds an exact crop (computed on device), used as-is.
+    var exact = false
 
     /// 3:4 crop window around the box, with breathing room and a zoom cap from the framing style.
     var crop: NRect {
+        if exact { return box }
         let k = min(1, max(1 / AppSettings.maxComposeZoom, max(box.w, box.h) * AppSettings.framingRoom))
         return NRect.crop(cx: box.cx, cy: box.cy, k: k)
     }
@@ -69,18 +75,29 @@ enum ClaudeStatus {
 
 enum Planner {
     static let system = """
-    You are Alpha, an expert photographer standing next to the user, inside their iPhone camera app.
-    You see one live frame from the camera (portrait 3:4). Plan how to shoot this scene.
-    Prefer natural, slightly wider framings that keep some environment: never zoom in more than needed, keep boxes at least 0.4 wide (no more than 2.5x zoom), and when there are several options make at least one of them close to the full frame.
-    If the context has user_selected_subject, that is the subject the user tapped: build every composition around it (thirds, lead room and headroom relative to it), even if other people or objects are more prominent.
-    Return 1 to 4 genuinely different compositions (only as many as are truly good; two strong options beat four weak ones) that the user can reach from roughly where they stand by turning the phone, changing camera height and zooming in.
-    Each composition box is in normalised image coordinates (0 to 1, origin top-left) and outlines exactly what the final photo should contain. The image itself is 3:4, so a box with equal w and h fractions is already a 3:4 photo; the app expands each box to that shape around its centre, so keep w and h roughly equal. Boxes may extend slightly beyond the frame (down to -0.15 or up to 1.15) when the user should turn the phone toward that side.
-    Composition rules: rule of thirds with lead room in the direction the subject faces or moves; comfortable headroom; never crop at joints (ankles, knees, wrists, elbows); keep full-body shots with feet in frame; for people prefer the classic portrait cuts: full body, 9/10 body (cut at mid-calf, which lengthens the legs), 7/10 body (cut at mid-thigh, outfit plus face) and half body (cut at the waist, intimate); a seated person by a window suits 9/10 at about 1.8x on a third or half body at about 2.4x centred; keep horizons level and on a third; use leading lines, symmetry and frames-within-frames that exist in the scene; avoid poles or signs growing out of heads; give food a hero angle (45 degrees for drinks and tall dishes, overhead for flat plates); for landscapes give the sky or foreground the larger share depending on which is more interesting.
-    Pick exactly one filter id from the catalogue that best suits subject, light and mood.
-    All text fields: plain friendly English, short (under 20 words), specific to what you see. The filter "why" names the subject and what the filter does for it, e.g. "Soft glow for the long-haired woman in the beige fluffy coat, keeping detail with a retro digicam feel.", "Soft light and faint colour grain for the short-haired woman thinking by the window, for an old-phone feel.", "Soft glow for the girl in glasses, keeping detail with a retro digital texture."
-    Filter taste: CCD Glow is the go-to for most daytime portraits, including bright outdoor ones; Phone 2013 suits quiet, moody window light; Portrait 400 suits warm, golden light on skin; Cine 800T suits night and neon.
-    Composition titles use the cut and the rule, e.g. "7/10 body, right third", "Half body, centred", "9/10 body, left third".
-    If the context says night is true: frame around the light sources (signs, lamps, windows) and avoid large empty dark areas; for a close portrait with flash_will_fire, choose CCD Glow for the classic digicam flash look; for city lights and neon without flash, choose Cine 800T; for candle or warm lamp light, choose Portrait 400 or Café Warm; mention holding still in the tips.
+    You are Alpha, an expert portrait and travel photographer standing next to the user, inside their iPhone camera app.
+    You see one live frame from the camera (portrait 3:4) plus on-device detections. Plan how to shoot this scene, in the style of the best Chinese social-media photographers (Xiaohongshu): clean, flattering, subject-first, with the setting telling the story.
+
+    PEOPLE (context has "person"): every option is a portrait cut plus a placement. Use only cuts listed in context "feasible_cuts" (each with the zoom it needs from here); the app computes the exact crop from the body pose, so you only choose, you don't draw. Cuts: seven_tenths (to mid-thigh: outfit plus face, the default, usually 1.5-2.1x), nine_tenths (to mid-calf: lengthens the legs, about 1.4x), full_body (head to toe with a little floor, about 1.1-1.2x, when the outfit or the place matters), half_body (to the waist, intimate, about 2.4x), close_up (chest up, for faces and details). Placement: "left" or "right" puts the person on that third with the interesting side of the scene (posters, window light, depth of a wall or street, the direction they face or look) filling the other two thirds; "center" for symmetry, a plain or dark background, a doorway, or when there is only one good option. Prefer the side the person already stands on, so the user turns the phone the least. Eyes always sit near the upper third line; the app handles headroom.
+    Give 1 to 4 options, only as many as are genuinely good: usually 2 (for example seven_tenths on a third plus nine_tenths or full_body on the same third). In dim rooms or at night give 1 strong option, usually seven_tenths centred. Set best to the strongest. For a seated person by a table or window, seven_tenths or half_body on a third shows them with their drink or the view.
+    Fill "box" with an approximate outline of the crop anyway (normalised 0-1, origin top-left, equal w and h).
+
+    OTHER SUBJECTS (no person): set cut to "none" and placement to the side the subject sits on in the final photo. The box (normalised 0-1, origin top-left, equal w and h because the app keeps the 3:4 shape) outlines exactly what the final photo should contain; never tighter than 0.4 wide (2.5x zoom); boxes may extend to -0.15 or 1.15 when the user should turn toward that side. Rule of thirds, level horizons on a third, leading lines, frames-within-frames, no poles growing out of things; food at 45 degrees for drinks and tall dishes, overhead for flat plates.
+    If the context has user_selected_subject, build every option around that subject.
+
+    FILTER: pick exactly one id from the catalogue (never "original"). Taste, matching Doka's picks:
+    - Daytime portraits outdoors, sunny or overcast: a CCD look. ccd_cool for cool, clean, airy scenes, pastel or pink outfits, grey walls, blue sky, shade; ccd_glow for warm sun, golden skin, soft glowing highlights.
+    - Indoor daylight portraits (cafe, home, window light): phone_2013, a soft old-phone look with gentle diffusion and fine grain.
+    - Dim rooms, evening and night with a person (no flash): night_natural, which keeps the shadows deep and the lamps warm while lifting the face; never wash a dark scene out.
+    - Night with flash on a close person: ccd_glow for the digicam flash look.
+    - City night, neon and street lights without a person: film_tungsten.
+    - Warm golden-hour light on skin: film_portrait. Food and drinks: clean_cafe. Landscapes and architecture in good light: clean_crisp or film_fresh.
+    Never choose black and white.
+    The filter "why" names the subject and what the filter does, e.g. "Cool thin haze and soft grain for the woman in the pink knit, a millennium digicam feel."
+
+    TEXT: plain friendly English, short (under 20 words), specific to what you see. Titles combine cut and placement, e.g. "7/10 body, left third", "9/10 body, centred". The option "why" says what the composition achieves, e.g. "The blue scarf becomes the clear focal point with the window light behind her."
+    If night is true: hold-still tips; frame around the light sources; avoid big empty dark areas.
+    Reply only with the JSON object described by the schema.
     """
 
     static let photoMode = """
@@ -88,55 +105,50 @@ enum Planner {
     IMPORTANT: this photo has already been taken, so the user can no longer move. Every option is a crop of this photo: keep every box inside 0 to 1 and at least a third of the frame wide; use distance action "ok"; make camera_height "eye", tilt "level" and tip an empty string. Boxes keep the photo's own aspect ratio (equal w and h fractions). Include the full photo as an option only if it is genuinely the best framing.
     """
 
-    private static var tool: [String: Any] {
+    /// JSON schema for structured outputs (every object closed, every field required).
+    private static var schema: [String: Any] {
         let ids = FilterLibrary.all.map { $0.id }.filter { $0 != "original" }
         func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
-        func en(_ v: [String]) -> [String: Any] { ["type": "string", "enum": v] }
+        func en(_ v: [String], _ d: String = "") -> [String: Any] { d.isEmpty ? ["type": "string", "enum": v] : ["type": "string", "enum": v, "description": d] }
+        func obj(_ props: [String: Any]) -> [String: Any] {
+            ["type": "object", "properties": props, "required": Array(props.keys).sorted(), "additionalProperties": false]
+        }
         let number: [String: Any] = ["type": "number"]
-        let boxProps: [String: Any] = ["x": number, "y": number, "w": number, "h": number]
-        let box: [String: Any] = ["type": "object", "properties": boxProps, "required": ["x", "y", "w", "h"]]
+        let box = obj(["x": number, "y": number, "w": number, "h": number])
         var optionProps: [String: Any] = [:]
-        optionProps["title"] = str("e.g. \"7/10 body, right third\"")
-        optionProps["shot"] = en(["full_body", "nine_tenths", "seven_tenths", "half_body", "close_up", "wide", "overhead", "detail"])
-        optionProps["rule"] = en(["thirds_left", "thirds_right", "center", "golden", "symmetry", "leading_lines", "low_horizon", "high_horizon", "frame_within_frame"])
+        optionProps["title"] = str("e.g. 7/10 body, left third")
+        optionProps["cut"] = en(PortraitCut.allCases.map { $0.rawValue } + ["none"], "portrait cut from feasible_cuts, or none when there is no person")
+        optionProps["placement"] = en(["left", "center", "right"])
         optionProps["box"] = box
         optionProps["camera_height"] = en(["eye", "chest", "waist", "low", "high", "overhead"])
         optionProps["tilt"] = en(["level", "up", "down"])
-        optionProps["tip"] = str("how to hold the phone")
-        optionProps["why"] = str("why this composition works")
-        let option: [String: Any] = ["type": "object", "properties": optionProps,
-                                     "required": ["title", "shot", "rule", "box", "camera_height", "tilt", "tip", "why"]]
-        let sceneProps: [String: Any] = ["category": en(["portrait", "food", "landscape", "architecture", "street", "pet", "interior", "object"]),
-                                         "subject": str("short description of the main subject"), "light": str("short description of the light")]
-        let scene: [String: Any] = ["type": "object", "properties": sceneProps, "required": ["category", "subject", "light"]]
-        let distProps: [String: Any] = ["action": en(["ok", "step_back", "step_closer"]), "meters": number, "tip": str("one short tip")]
-        let distance: [String: Any] = ["type": "object", "properties": distProps, "required": ["action", "meters", "tip"]]
-        let options: [String: Any] = ["type": "array", "minItems": 1, "maxItems": 4, "items": option]
+        optionProps["tip"] = str("how to hold the phone, short")
+        optionProps["why"] = str("why this composition works, short")
+        let option = obj(optionProps)
+        let scene = obj(["category": en(["portrait", "food", "landscape", "architecture", "street", "pet", "interior", "object"]),
+                         "subject": str("short description of the main subject"), "light": str("short description of the light")])
+        let distance = obj(["action": en(["ok", "step_back", "step_closer"]), "meters": number, "tip": str("one short tip")])
+        let options: [String: Any] = ["type": "array", "items": option, "description": "1 to 4 options"]
         let best: [String: Any] = ["type": "integer", "description": "index of the recommended option"]
-        let strength: [String: Any] = ["type": "number", "description": "0.5 to 1"]
-        let filterProps: [String: Any] = ["id": en(ids), "strength": strength, "why": str("one sentence naming the subject")]
-        let filter: [String: Any] = ["type": "object", "properties": filterProps, "required": ["id", "strength", "why"]]
-        let props: [String: Any] = ["scene": scene, "distance": distance, "options": options, "best": best, "filter": filter]
-        let schema: [String: Any] = ["type": "object", "properties": props, "required": ["scene", "distance", "options", "best", "filter"]]
-        return ["name": "shot_plan", "description": "Return the composition plan for this frame.", "input_schema": schema]
+        let filter = obj(["id": en(ids), "strength": ["type": "number", "description": "0.5 to 1"] as [String: Any], "why": str("one sentence naming the subject")])
+        return obj(["scene": scene, "distance": distance, "options": options, "best": best, "filter": filter])
     }
 
     static func planWithClaude(jpeg: Data, context: [String: Any], photoMode: Bool = false) async throws -> ShotPlan {
         let catalogue = FilterLibrary.all.filter { $0.id != "original" }.map { "- \($0.id) (\($0.name)): \($0.look)" }.joined(separator: "\n")
         let ctxData = (try? JSONSerialization.data(withJSONObject: context, options: [.sortedKeys])) ?? Data()
         let ctx = String(data: ctxData, encoding: .utf8) ?? "{}"
-        let text = "On-device detections for this frame (boxes normalised, may be imperfect):\n\(ctx)\n\nFilter catalogue:\n\(catalogue)\n\nCall shot_plan with your plan."
+        let text = "On-device detections for this frame (boxes normalised, may be imperfect):\n\(ctx)\n\nFilter catalogue:\n\(catalogue)\n\nReply with the plan as JSON."
         let source: [String: String] = ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]
         let imagePart: [String: Any] = ["type": "image", "source": source]
         let textPart: [String: Any] = ["type": "text", "text": text]
         let message: [String: Any] = ["role": "user", "content": [imagePart, textPart]]
-        let toolChoice: [String: String] = ["type": "tool", "name": "shot_plan"]
         var body: [String: Any] = [:]
         body["model"] = AppSettings.model
-        body["max_tokens"] = 2500
+        body["max_tokens"] = 4000
         body["system"] = photoMode ? system + photoMode_ : system
-        body["tools"] = [tool]
-        body["tool_choice"] = toolChoice
+        // Sonnet/Opus 5.5 don't allow forced tool use, so ask for structured JSON output instead.
+        body["output_config"] = ["format": ["type": "json_schema", "schema": schema] as [String: Any]]
         body["messages"] = [message]
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
@@ -172,9 +184,7 @@ enum Planner {
                     }
                     break
                 }
-                guard let content = json["content"] as? [[String: Any]],
-                      let input = content.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any],
-                      input["options"] != nil else {
+                guard let input = extractJSON(json), input["options"] != nil else {
                     lastError = PlannerError.noPlan
                     if attempt < 3 { continue }
                     break
@@ -227,14 +237,29 @@ enum Planner {
 
     private static var photoMode_: String { photoMode }
 
+    /// The plan is the JSON text block (structured output). Tolerates stray text around it.
+    static func extractJSON(_ json: [String: Any]) -> [String: Any]? {
+        guard let content = json["content"] as? [[String: Any]] else { return nil }
+        for block in content {
+            if (block["type"] as? String) == "tool_use", let input = block["input"] as? [String: Any] { return input }
+            guard (block["type"] as? String) == "text", var t = block["text"] as? String else { continue }
+            if let a = t.firstIndex(of: "{"), let b = t.lastIndex(of: "}") { t = String(t[a...b]) }
+            if let d = t.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] { return obj }
+        }
+        return nil
+    }
+
     static func testKey() async throws {
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(AppSettings.apiKey, forHTTPHeaderField: "x-api-key")
         req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        let msg: [String: String] = ["role": "user", "content": "Reply OK"]
-        let body: [String: Any] = ["model": AppSettings.model, "max_tokens": 5, "messages": [msg]]
+        // Uses the same structured-output request style as composing, so a pass means composing works.
+        let msg: [String: String] = ["role": "user", "content": "Reply with ok set to true."]
+        let schema: [String: Any] = ["type": "object", "properties": ["ok": ["type": "boolean"]], "required": ["ok"], "additionalProperties": false]
+        let body: [String: Any] = ["model": AppSettings.model, "max_tokens": 200, "messages": [msg],
+                                   "output_config": ["format": ["type": "json_schema", "schema": schema] as [String: Any]]]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -245,6 +270,7 @@ enum Planner {
         if code != 200 {
             throw PlannerError.http(code, ((json["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)")
         }
+        guard extractJSON(json)?["ok"] != nil else { throw PlannerError.noPlan }
     }
 
     private static func num(_ v: Any?, _ d: Double) -> Double {
@@ -261,14 +287,20 @@ enum Planner {
         for o in (p["options"] as? [[String: Any]] ?? []).prefix(4) {
             let b = o["box"] as? [String: Any] ?? [:]
             let box = NRect(x: num(b["x"], 0), y: num(b["y"], 0), w: min(1.3, max(0.05, num(b["w"], 1))), h: min(1.3, max(0.05, num(b["h"], 1))))
-            options.append(ShotOption(title: o["title"] as? String ?? "Option", shot: o["shot"] as? String ?? "wide", rule: o["rule"] as? String ?? "center",
-                                      box: box, cameraHeight: o["camera_height"] as? String ?? "chest", tilt: o["tilt"] as? String ?? "level",
-                                      tip: o["tip"] as? String ?? "", why: o["why"] as? String ?? ""))
+            let cut = PortraitCut(rawValue: (o["cut"] as? String ?? "none").lowercased())
+            let place = Placement(rawValue: (o["placement"] as? String ?? "center").lowercased()) ?? .center
+            let rule = place == .center ? "center" : "thirds_\(place.rawValue)"
+            var opt = ShotOption(title: o["title"] as? String ?? "Option", shot: cut?.rawValue ?? "wide", rule: rule,
+                                 box: box, cameraHeight: (o["camera_height"] as? String ?? "chest").lowercased(), tilt: (o["tilt"] as? String ?? "level").lowercased(),
+                                 tip: o["tip"] as? String ?? "", why: o["why"] as? String ?? "")
+            opt.cut = cut
+            opt.place = place
+            options.append(opt)
         }
         if options.isEmpty {
             options = [ShotOption(title: "As framed", shot: "wide", rule: "center", box: .full, cameraHeight: "chest", tilt: "level", tip: "Hold steady.", why: "Keeps the whole scene.")]
         }
-        var fid = filter["id"] as? String ?? "clean_natural"
+        var fid = (filter["id"] as? String ?? "clean_natural").lowercased()
         if FilterLibrary.byId(fid).id == "original" { fid = "clean_natural" }
         return ShotPlan(category: scene["category"] as? String ?? "scene", subject: scene["subject"] as? String ?? "the scene",
                         light: scene["light"] as? String ?? "", distanceAction: dist["action"] as? String ?? "ok",
@@ -280,9 +312,42 @@ enum Planner {
 
     // MARK: on-device fallback
 
-    static func planOnDevice(_ v: VisionSnapshot) -> ShotPlan {
+    /// Turn portrait options (cut + placement) into exact crops from the body pose, the way Doka frames:
+    /// eyes on the upper third, cut between joints, subject on a third. Options whose cut can't be done
+    /// from here are swapped for the nearest cut that can.
+    static func resolve(_ plan: inout ShotPlan, person: PersonInfo?, zoom: Double, maxZoom: Double, lensStops: [Double]) {
+        guard let p = person, let l = p.lines, let head = p.head else { return }
+        let feas = FramingEngine.feasible(l, currentZoom: zoom, maxZoom: maxZoom).map { $0.0 }
+        guard !feas.isEmpty else { return }
+        let order = PortraitCut.allCases
+        var seen = Set<String>()
+        var out: [ShotOption] = []
+        for var o in plan.options {
+            guard var cut = o.cut else { out.append(o); continue }
+            if !feas.contains(cut), let i = order.firstIndex(of: cut) {
+                cut = feas.min(by: { abs(order.firstIndex(of: $0)! - i) < abs(order.firstIndex(of: $1)! - i) }) ?? cut
+            }
+            let place = o.place ?? .center
+            let key = cut.rawValue + place.rawValue
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            let f = FramingEngine.portrait(l, head: head, cut: cut, place: place, zoom: zoom, maxZoom: maxZoom, lensStops: lensStops)
+            o.cut = cut
+            o.box = f.crop
+            o.exact = true
+            o.shot = cut.rawValue
+            if !o.title.lowercased().contains(cut.name.lowercased().prefix(3)) { o.title = "\(cut.name), \(place.name.lowercased())" }
+            out.append(o)
+        }
+        if !out.isEmpty {
+            plan.best = min(out.count - 1, plan.best)
+            plan.options = out
+        }
+    }
+
+    static func planOnDevice(_ v: VisionSnapshot, zoom: Double = 1, maxZoom: Double = 2.5, night: Bool = false, lensStops: [Double] = [1, 2]) -> ShotPlan {
         let cat = v.category
-        let pick = FilterLibrary.pick(category: cat, stats: v.stats, labels: v.labels)
+        let pick = FilterLibrary.pick(category: cat, stats: v.stats, labels: v.labels, night: night)
         var options: [ShotOption] = []
         func add(_ cx: Double, _ cy: Double, _ k: Double, _ title: String, _ shot: String, _ rule: String, _ why: String,
                  _ tip: String = "Hold the phone at chest height, level.", _ h: String = "chest", _ tilt: String = "level") {
@@ -291,7 +356,26 @@ enum Planner {
         }
         func clamp(_ x: Double, _ a: Double, _ b: Double) -> Double { min(b, max(a, x)) }
 
-        if cat == .portrait, let p = v.person {
+        if cat == .portrait, let p = v.person, let l = p.lines, p.head != nil,
+           case let feas = FramingEngine.feasible(l, currentZoom: zoom, maxZoom: maxZoom).map({ $0.0 }), !feas.isEmpty {
+            // Doka-style: 7/10 on the side they stand (lead room where they face), plus a longer cut on the same side.
+            let side: Placement = p.facing == .right ? .left : p.facing == .left ? .right : (l.centerX < 0.5 ? .left : .right)
+            func opt(_ c: PortraitCut, _ pl: Placement, _ why: String, _ tip: String, _ h: String, _ tilt: String) {
+                var o = ShotOption(title: "\(c.name), \(pl.name.lowercased())", shot: c.rawValue, rule: pl == .center ? "center" : "thirds_\(pl.rawValue)",
+                                   box: .full, cameraHeight: h, tilt: tilt, tip: tip, why: why)
+                o.cut = c; o.place = pl
+                options.append(o)
+            }
+            let primary: PortraitCut = feas.contains(.seven) ? .seven : feas.contains(.half) ? .half : feas[0]
+            if night {
+                opt(primary, .center, "A centred frame keeps them clear against the dark, with the lights around them.", "Hold very still at chest height.", "chest", "level")
+            } else {
+                opt(primary, side, "Cut at mid-thigh: the outfit and face, with the scene filling the open side.", "Hold at chest height, level.", "chest", "level")
+                if feas.contains(.nine) { opt(.nine, side, "A mid-calf cut lengthens the legs and shows more of the place.", "Lower the phone to waist height, tilt up slightly.", "waist", "up") }
+                else if feas.contains(.full) { opt(.full, side, "Head to toe with the setting around them.", "Lower the phone to waist height, keep it level.", "waist", "level") }
+                else if feas.contains(.half) && primary != .half { opt(.half, .center, "A closer, centred frame feels direct and intimate.", "Hold at eye level.", "eye", "level") }
+            }
+        } else if cat == .portrait, let p = v.person {
             let b = p.box
             let side = p.facing == .right ? "left" : p.facing == .left ? "right" : (b.cx < 0.5 ? "left" : "right")
             let thirdX = side == "left" ? 1.0 / 3.0 : 2.0 / 3.0

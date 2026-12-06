@@ -61,14 +61,32 @@ enum Facing: String { case left, right, front }
 
 enum BodyCut: String { case fullBody = "full_body", threeQuarter = "three_quarter", halfBody = "half_body", closeUp = "close_up", face }
 
+/// Horizontal lines through the body (y, normalised top-left), from the pose skeleton.
+/// Missing lower joints are estimated from body proportions so every portrait cut can be placed.
+struct BodyLines {
+    var top: Double          // top of the head (hair / hat)
+    var eye: Double          // eye line
+    var unit: Double         // eye-to-shoulder distance, the body's scale
+    var shoulder: Double
+    var hip: Double
+    var knee: Double
+    var ankle: Double
+    var centerX: Double      // middle of face and torso
+    var left: Double         // body extent
+    var right: Double
+    var kneeSeen = false
+    var ankleSeen = false
+}
+
 struct PersonInfo {
     var box: NRect
-    /// Head point (nose, else neck) used as the composition anchor.
+    /// Head point (nose, else between the eyes) used as the composition anchor.
     var head: CGPoint?
     var cut: BodyCut
     var facing: Facing
     var distance: Double?
     var feet: Bool
+    var lines: BodyLines? = nil
 }
 
 struct SceneStats {

@@ -128,10 +128,11 @@ export async function planWithClaude(jpegBase64, context, signal, mode = 'live')
     },
     body: JSON.stringify({
       model,
-      max_tokens: 1400,
-      system: mode === 'photo' ? SYSTEM + PHOTO_MODE : SYSTEM,
+      max_tokens: 4000,
+      system: (mode === 'photo' ? SYSTEM + PHOTO_MODE : SYSTEM) + '\nAlways answer by calling the shot_plan tool.',
       tools: [TOOL],
-      tool_choice: { type: 'tool', name: 'shot_plan' },
+      // Sonnet/Opus 5.5 reject forced tool use ("tool"/"any"), so let Claude choose and prompt it to call the tool.
+      tool_choice: { type: 'auto' },
       messages: [{
         role: 'user',
         content: [
@@ -152,8 +153,11 @@ export async function planWithClaude(jpegBase64, context, signal, mode = 'live')
     const err = new Error(msg); err.status = res.status; throw err;
   }
   const block = (data.content || []).find((b) => b.type === 'tool_use');
-  if (!block) throw new Error('No plan returned');
-  return normalisePlan(block.input, 'claude');
+  if (block) return normalisePlan(block.input, 'claude');
+  const textBlock = (data.content || []).find((b) => b.type === 'text');
+  const m = textBlock && textBlock.text.match(/\{[\s\S]*\}/);
+  if (m) { try { return normalisePlan(JSON.parse(m[0]), 'claude'); } catch (_) { /* fall through */ } }
+  throw new Error('No plan returned');
 }
 
 export async function testKey() {

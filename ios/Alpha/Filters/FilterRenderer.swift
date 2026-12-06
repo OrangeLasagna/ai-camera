@@ -173,6 +173,31 @@ final class FilterRenderer {
     // MARK: light retouch
 
     /// Subtle skin smoothing and face brightening, masked to the faces Vision finds.
+    /// Night portraits: lift the person a little (face and body) and very gently soften the background,
+    /// so they stand out like Doka's night shots without washing out the dark scene.
+    func nightLift(_ image: CIImage) -> CIImage {
+        let ext = image.extent
+        let req = VNGeneratePersonSegmentationRequest()
+        req.qualityLevel = .balanced
+        req.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try? VNImageRequestHandler(ciImage: image, options: [:]).perform([req])
+        guard let buf = req.results?.first?.pixelBuffer else { return image }
+        var mask = CIImage(cvPixelBuffer: buf)
+        // No person in the shot: leave it alone.
+        var px = [UInt8](repeating: 0, count: 4)
+        let avg = mask.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: mask.extent)])
+        context.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+        if px[0] < 6 { return image }
+        mask = mask.transformed(by: CGAffineTransform(scaleX: ext.width / mask.extent.width, y: ext.height / mask.extent.height))
+            .transformed(by: CGAffineTransform(translationX: ext.minX, y: ext.minY))
+        // Feather the edge so there is no halo.
+        mask = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(ext.width) * 0.006).cropped(to: ext)
+        let lifted = image.applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.28])
+            .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.25, "inputHighlightAmount": 1.0])
+        let background = image.clampedToExtent().applyingGaussianBlur(sigma: Double(ext.width) * 0.0025).cropped(to: ext)
+        return lifted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask]).cropped(to: ext)
+    }
+
     func retouch(_ image: CIImage) -> CIImage {
         let ext = image.extent
         let req = VNDetectFaceRectanglesRequest()

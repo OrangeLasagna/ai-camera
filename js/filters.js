@@ -75,11 +75,6 @@ export const FILTERS = [
       split: 0.4, shCol: [0, 0, 0.02], hiCol: [0.02, 0.01, 0] }),
   },
   {
-    id: 'street_mono', name: 'Street Mono', family: 'street', swatch: ['#111111', '#e8e8e8'],
-    look: 'high-contrast black and white: hard blacks, gritty grain; for graphic light, shadows and architecture',
-    params: P({ mono: 1, monoW: [0.42, 0.48, 0.1], con: 1.32, curve: 0.5, grain: 0.09, vig: 0.3 }),
-  },
-  {
     id: 'clean_natural', name: 'Natural', family: 'clean', swatch: ['#9cc0e6', '#f4efe6'],
     look: 'true-to-life: slight clarity, protected highlights, gentle vibrance',
     params: P({ exp: 0.03, con: 1.03, sat: 1.02, vib: 0.12, hi: 0.2, sh: 0.1 }),
@@ -138,8 +133,7 @@ export function pickFilter(category, s) {
     else if (flat) { id = 'film_fresh'; why = `Soft pastel film colour suits ${what} in ${light}.`; }
     else { id = 'clean_crisp'; why = `Clear skies and open shadows bring out ${what}.`; }
   } else if (category === 'architecture' || category === 'street') {
-    if (s.sat < 0.18 && !flat) { id = 'street_mono'; why = `Hard black-and-white contrast makes the lines of ${what} graphic.`; }
-    else { id = 'street_pos'; why = `Deep contrast and rich colour give ${what} a punchy street look.`; }
+    id = 'street_pos'; why = `Deep contrast and rich colour give ${what} a punchy street look.`;
   } else if (category === 'interior') {
     id = warm ? 'clean_cafe' : 'clean_haze'; why = `A ${warm ? 'warm, cosy' : 'bright, clean'} look suits ${what}.`;
   } else {

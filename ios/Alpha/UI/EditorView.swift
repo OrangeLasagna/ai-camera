@@ -175,10 +175,23 @@ struct EditorView: View {
                 plan = Planner.planOnDevice(v)
                 plan.note = block == .noKey ? "Add your Claude key in Settings for Alpha's full edit." : "Monthly cap reached, so this is an on-device edit."
             } else if let cg = cgJ, let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.85) {
-                do { plan = try await Planner.planWithClaude(jpeg: jpeg, context: v.summary(), photoMode: true) }
+                var ctx = v.summary()
+                if let l = v.person?.lines {
+                    var fc: [String: Double] = [:]
+                    for (c, z) in FramingEngine.feasible(l, currentZoom: 1, maxZoom: 3) { fc[c.rawValue] = z }
+                    ctx["feasible_cuts"] = fc
+                }
+                do { plan = try await Planner.planWithClaude(jpeg: jpeg, context: ctx, photoMode: true) }
                 catch { plan = Planner.planOnDevice(v); plan.note = "Couldn't reach Claude, so this is an on-device edit." }
             } else {
                 plan = Planner.planOnDevice(v)
+            }
+            // Exact portrait crops from the pose, kept inside the photo (it can't be re-shot).
+            Planner.resolve(&plan, person: v.person, zoom: 1, maxZoom: 3, lensStops: [])
+            for i in plan.options.indices where plan.options[i].exact {
+                var c = plan.options[i].box
+                if c.h >= 1 { c = .full } else { c.x = min(1 - c.w, max(0, c.x)); c.y = min(1 - c.h, max(0, c.y)) }
+                plan.options[i].box = c
             }
             session.plan = plan
             session.crop = plan.options[plan.best].crop

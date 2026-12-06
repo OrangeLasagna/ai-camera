@@ -34,8 +34,8 @@ struct OptionsSheet: View {
                                 }
                                 .frame(width: 132, height: 176).clipShape(RoundedRectangle(cornerRadius: 12))
                                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(i == plan.best ? Color.cyan : .clear, lineWidth: 2))
-                                Text("\(nums[min(i, 3)]) \(o.title)").font(.footnote.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
-                                Text(String(format: "%.1f× · %@%@", min(Double(model.camera.maxDisplayZoom), max(1, 1 / o.crop.w)), o.ruleName, i == plan.best ? " · Alpha's pick" : ""))
+                                Text("\(nums[min(i, 3)]) \(o.cut?.name ?? o.title)").font(.footnote.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(String(format: "%.1f× · %@%@", model.optionZoom(o), o.place?.name ?? o.ruleName, i == plan.best ? " · Alpha's pick" : ""))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             .frame(width: 132)

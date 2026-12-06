@@ -41,16 +41,22 @@ enum FilterLibrary {
                 $0.glow = 0.38; $0.glowTh = 0.6; $0.grain = 0.025; $0.chroma = 0.03; $0.vig = 0.1; $0.split = 0.6
                 $0.shCol = [-0.01, 0, 0.03]; $0.hiCol = [0.03, 0, 0.02]
             },
+            f("ccd_cool", "CCD Cool", "ccd", 0x9cc3e8, 0xeaf1fb,
+              "cool millennium digicam: thin cool haze, clean whites, soft fine grain, crisp detail; the pick for outdoor daytime portraits in shade, overcast light, pastel outfits and grey or stone backdrops") {
+                $0.exp = 0.08; $0.con = 1.02; $0.sat = 0.92; $0.vib = 0.12; $0.temp = -0.3; $0.tint = 0.08; $0.fade = 0.05; $0.hi = 0.3; $0.sh = 0.08
+                $0.glow = 0.18; $0.glowTh = 0.72; $0.grain = 0.03; $0.chroma = 0.025; $0.vig = 0.06; $0.split = 0.6
+                $0.shCol = [-0.01, 0.005, 0.03]; $0.hiCol = [0, 0.01, 0.025]
+            },
             f("ccd_sunset", "CCD Sunset", "ccd", 0xf2a65a, 0xf6dcc0,
               "warm 2000s digicam: golden cast, warm glow around highlights, light noise; great for golden hour and nostalgic street portraits") {
                 $0.exp = 0.05; $0.con = 1.1; $0.sat = 1.05; $0.temp = 0.35; $0.tint = 0.1; $0.fade = 0.03; $0.hi = 0.2
                 $0.glow = 0.28; $0.glowTh = 0.6; $0.hal = 0.5; $0.grain = 0.03; $0.chroma = 0.04; $0.vig = 0.15
             },
-            f("phone_2013", "Phone 2013", "ccd", 0x7d8f86, 0xe9e2d2,
-              "early-2010s smartphone: soft light, faint colour grain, slightly washed greenish tones; quiet and nostalgic, made for moody window-light portraits and cafés") {
-                $0.exp = 0.04; $0.con = 0.9; $0.sat = 0.9; $0.temp = 0.08; $0.tint = -0.06; $0.fade = 0.07; $0.hi = 0.25; $0.sh = -0.02
-                $0.glow = 0.2; $0.glowTh = 0.65; $0.grain = 0.03; $0.chroma = 0.05; $0.vig = 0.12; $0.split = 0.6
-                $0.shCol = [0, 0.015, 0.01]; $0.hiCol = [0.025, 0.02, 0]; $0.mix = [0.97, 0.03, 0, 0.02, 0.96, 0.02, 0, 0.04, 0.96]
+            f("phone_2013", "Phone 2015", "ccd", 0x8d969c, 0xeeebe4,
+              "mid-2010s iPhone look: gentle diffusion that softens detail, fine grain, neutral clean whites, soft contrast; made for indoor daylight portraits, cafés and window light") {
+                $0.exp = 0.06; $0.con = 0.96; $0.sat = 0.92; $0.vib = 0.05; $0.temp = -0.04; $0.tint = 0.0; $0.fade = 0.05; $0.hi = 0.25; $0.sh = 0.05
+                $0.glow = 0.18; $0.glowTh = 0.68; $0.grain = 0.035; $0.chroma = 0.03; $0.vig = 0.08; $0.split = 0.4
+                $0.shCol = [0, 0.005, 0.012]; $0.hiCol = [0.015, 0.012, 0.005]; $0.mix = [0.98, 0.02, 0, 0.01, 0.98, 0.01, 0, 0.02, 0.98]
             },
             f("film_portrait", "Portrait 400", "film", 0xe3b48f, 0xf4e7d6,
               "portrait colour negative film: creamy skin tones, soft contrast, warm highlights, fine grain") {
@@ -78,14 +84,15 @@ enum FilterLibrary {
                 $0.con = 1.22; $0.sat = 1.18; $0.vib = 0.1; $0.curve = 0.4; $0.temp = 0.05; $0.sh = -0.05; $0.hi = 0.15; $0.vig = 0.25; $0.grain = 0.04
                 $0.split = 0.4; $0.shCol = [0, 0, 0.02]; $0.hiCol = [0.02, 0.01, 0]
             },
-            f("street_mono", "Street Mono", "street", 0x111111, 0xe8e8e8,
-              "high-contrast black and white: hard blacks, gritty grain; for graphic light, shadows and architecture") {
-                $0.mono = 1; $0.monoW = [0.42, 0.48, 0.1]; $0.con = 1.32; $0.curve = 0.5; $0.grain = 0.09; $0.vig = 0.3
-            },
             f("clean_natural", "Natural", "clean", 0x9cc0e6, 0xf4efe6, "true-to-life: slight clarity, protected highlights, gentle vibrance") {
                 $0.exp = 0.03; $0.con = 1.03; $0.sat = 1.02; $0.vib = 0.12; $0.hi = 0.2; $0.sh = 0.1
             },
-            f("clean_haze", "Blue Haze", "clean", 0xa9c6e8, 0xf2f6fb,
+            f("night_natural", "Night Natural", "clean", 0x2b2f3a, 0xe9b46a,
+              "natural night look: keeps shadows deep and lamps warm, soft bloom on lights, light grain; Alpha also lifts the face a little. For dim rooms, evenings and night portraits without flash") {
+                $0.exp = 0.0; $0.con = 1.06; $0.sat = 1.0; $0.vib = 0.12; $0.temp = 0.06; $0.tint = 0.02; $0.hi = 0.28; $0.sh = 0.06; $0.curve = 0.15
+                $0.glow = 0.14; $0.glowTh = 0.78; $0.grain = 0.025; $0.vig = 0.08
+            },
+            f("clean_haze", "Airy", "clean", 0xa9c6e8, 0xf2f6fb,
               "bright airy daily look: cool clean whites, soft contrast, faint glow; good for bright portraits, beaches and minimal interiors") {
                 $0.exp = 0.12; $0.con = 0.92; $0.sat = 0.86; $0.temp = -0.2; $0.fade = 0.07; $0.hi = 0.3; $0.glow = 0.12; $0.glowTh = 0.75
                 $0.split = 0.6; $0.shCol = [-0.01, 0, 0.03]; $0.hiCol = [0, 0.01, 0.02]
@@ -116,23 +123,19 @@ enum FilterLibrary {
         let indoor = has(["indoor", "interior", "room", "office", "computer", "desk", "furniture", "restaurant", "cafe", "kitchen", "classroom", "screen", "monitor", "laptop"])
         let office = has(["office", "computer", "desk", "monitor", "laptop", "screen", "keyboard"])
         let beachSnow = has(["beach", "snow", "ocean", "sea", "shore", "sand"])
-        let mono = s.sat < 0.12 && s.contrast > 0.55
         let what = category.subjectWord
         let light = night ? "low light" : golden ? "golden light" : warm ? "warm light" : bright ? "bright light" : flat ? "soft, flat light" : "this light"
 
         switch category {
         case .portrait, .pet:
             if night && flash { return ("ccd_glow", 0.85, "Flash plus CCD glow gives \(what) the classic digicam night look.") }
-            if night && (s.warmth > 0.06 || has(["candle", "lamp", "restaurant", "bar"])) { return ("film_portrait", 0.85, "Warm film tones keep \(what) glowing in candle and lamp light.") }
-            if night { return ("film_tungsten", 0.85, "Teal night tones and glowing highlights give \(what) a cinematic feel.") }
+            if night { return ("night_natural", 0.9, "Keeps the shadows deep and the lights warm while lifting \(what)'s face.") }
             if golden { return indoor ? ("film_portrait", 0.85, "Creamy, warm film tones flatter \(what) in golden light.")
                                       : ("ccd_sunset", 0.85, "A warm digicam glow makes \(what) feel like a golden-hour memory.") }
-            if window || (indoor && s.luma < 0.42) { return ("phone_2013", 0.85, "Soft light and faint colour grain give \(what) a quiet, old-phone feel.") }
-            if office { return cool ? ("clean_haze", 0.85, "A clean, airy look lifts \(what) out of cool office light.")
-                                    : ("clean_natural", 0.85, "True-to-life colour keeps \(what) natural under indoor light.") }
-            if indoor && warm { return ("film_portrait", 0.85, "Creamy skin tones and soft contrast flatter \(what) under warm lamps.") }
-            if beachSnow || s.luma > 0.7 { return ("clean_haze", 0.85, "A bright, airy look keeps \(what) fresh in \(light).") }
-            if green { return ("film_fresh", 0.85, "Pastel greens and soft shadows give \(what) an airy film feel.") }
+            if indoor && s.luma < 0.3 { return ("night_natural", 0.85, "Keeps the dim room moody and the lamps warm while lifting \(what)'s face.") }
+            if window || indoor || office { return ("phone_2013", 0.85, "Gentle diffusion and fine grain soften \(what) for a quiet old-iPhone feel.") }
+            if cool || flat || beachSnow || s.luma > 0.7 { return ("ccd_cool", 0.85, "A thin cool haze and soft grain give \(what) a clean millennium-digicam feel.") }
+            if green && !warm { return ("ccd_cool", 0.85, "Cool, clean tones and soft grain keep \(what) fresh against the greenery.") }
             return ("ccd_glow", 0.85, "A soft glow for \(what), keeping detail with a retro digicam feel.")
         case .food:
             if night || s.luma < 0.35 { return ("clean_cafe", 0.85, "Warm, cosy tones keep \(what) appetising in \(light).") }
@@ -147,7 +150,6 @@ enum FilterLibrary {
             return ("clean_crisp", 0.85, "Clear skies and open shadows bring out \(what).")
         case .architecture, .street:
             if night { return ("film_tungsten", 0.85, "Neon-friendly cinematic tones suit \(what) at night.") }
-            if mono || (s.sat < 0.18 && !flat) { return ("street_mono", 0.85, "Hard black-and-white contrast makes the lines of \(what) graphic.") }
             if golden { return ("ccd_sunset", 0.8, "A warm digicam cast gives \(what) a nostalgic glow.") }
             return ("street_pos", 0.85, "Deep contrast and rich colour give \(what) a punchy street look.")
         case .interior:

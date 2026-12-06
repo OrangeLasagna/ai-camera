@@ -4,7 +4,7 @@ struct OverlayView: View {
     let model: AppModel
 
     var body: some View {
-        if model.mode == .scan {
+        if model.mode == .scan || (model.mode == .guide && model.guide?.phase == .zoomIn) {
             TimelineView(.animation) { tl in
                 canvas(time: tl.date.timeIntervalSinceReferenceDate)
             }
@@ -59,6 +59,21 @@ struct OverlayView: View {
                 guard let g = model.guide else { break }
                 if g.phase == .show {
                     targetRect(ctx, g.crop.cg(in: size), size: size, shading: iris)
+                } else if g.phase == .zoomIn && !g.regionMode {
+                    // Rings met: the planned frame grows from where it sits to fill the screen as the lens zooms in.
+                    let zc = Double(model.camera.displayZoom)
+                    let hh = min(1.02, g.cropH * zc / max(0.1, g.baseZoom))
+                    let r = CGRect(x: (0.5 - hh / 2) * W, y: (0.5 - hh / 2) * H, width: hh * W, height: hh * H)
+                    if hh < 0.98 { targetRect(ctx, r, size: size, shading: iris) }
+                    let ph = time.truncatingRemainder(dividingBy: 1)
+                    for i in 0..<24 {
+                        let fx = Double(i % 6) / 5, fy = Double(i / 6) / 3
+                        let pt = CGPoint(x: r.minX + r.width * (0.2 + 0.6 * fx), y: r.minY + r.height * (0.25 + 0.5 * fy))
+                        let a = (sin(ph * 6.28 + Double(i)) + 1) / 2
+                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 1.6, y: pt.y - 1.6, width: 3.2, height: 3.2)), with: .color(.white.opacity(0.25 + 0.5 * a)))
+                    }
+                } else if g.phase == .locked {
+                    // nothing: the glowing border says it's locked
                 } else if g.regionMode {
                     if let r = g.tracked, !g.zoomedIn {
                         let rr = r.cg(in: size)

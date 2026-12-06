@@ -66,7 +66,9 @@ struct OneEuro {
 }
 
 struct GuideState {
-    enum Phase { case show, aim }
+    /// show: the planned frame is outlined · aim: line the rings up at your current zoom ·
+    /// zoomIn: rings met, the frame grows to fill the screen · locked: ready, auto-shoot counts down.
+    enum Phase { case show, aim, zoomIn, locked }
     var option: ShotOption
     var crop: NRect
     var snapZoom: Double
@@ -88,6 +90,15 @@ struct GuideState {
     var moving: CGPoint?
     var tracked: NRect?
     var zoomedIn = false
+    // Doka-style aiming
+    var cut: PortraitCut?
+    var place: Placement?
+    var baseZoom = 1.0
+    var offset = CGPoint.zero      // head minus crop centre, at baseZoom
+    var cropH = 1.0                // crop height at baseZoom
+    var zoomInStarted = Date.distantPast
+    var lastPOI = Date.distantPast
+    var poi: CGPoint?
 }
 
 struct EditorSession: Identifiable {
@@ -565,6 +576,7 @@ final class AppModel {
     private func resetAfterShot() {
         hapticTask?.cancel()
         stopAutoShoot(resetCancel: true)
+        camera.setPointOfInterest(nil, mirrored: false)
         guard mode != .live else { return }
         whyTask?.cancel()
         planTask?.cancel()
@@ -586,6 +598,7 @@ final class AppModel {
     func exitCoach() {
         hapticTask?.cancel()
         stopAutoShoot(resetCancel: true)
+        camera.setPointOfInterest(nil, mirrored: false)
         planTask?.cancel()
         whyTask?.cancel()
         stopRegionTracking()
@@ -675,10 +688,16 @@ final class AppModel {
             summary["user_selected_subject"] = ["kind": chosen == .person ? "person" : "object",
                                                 "box": ["x": b.x, "y": b.y, "w": b.w, "h": b.h]] as [String: Any]
         }
+        if let p = planSnap.person, let l = p.lines {
+            var fc: [String: Double] = [:]
+            for (c, z) in FramingEngine.feasible(l, currentZoom: zoom, maxZoom: AppSettings.maxComposeZoom) { fc[c.rawValue] = z }
+            summary["feasible_cuts"] = fc
+        }
         summary["night"] = night
         summary["flash"] = flash.rawValue
         summary["flash_will_fire"] = flashWillFire
         let fallbackSnap = planSnap
+        let zNow = zoom, maxZ = AppSettings.maxComposeZoom, stops = zoomChips, dark = night
         snapSubject = coachSubject
         snapZoom = zoom
         requestSnapshot { [weak self] cg in
@@ -689,7 +708,7 @@ final class AppModel {
                 let started = Date()
                 var plan: ShotPlan
                 if let block = Spend.check() {
-                    plan = Planner.planOnDevice(fallbackSnap)
+                    plan = Planner.planOnDevice(fallbackSnap, zoom: zNow, maxZoom: maxZ, night: dark, lensStops: stops)
                     plan.note = block == .noKey ? "Add your Claude API key in Settings for Alpha's full analysis. These are on-device suggestions."
                         : String(format: "You've reached this month's US$%.2f cap, so these are on-device suggestions.", AppSettings.cap)
                 } else {
@@ -697,10 +716,12 @@ final class AppModel {
                         let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.85) ?? Data()
                         plan = try await Planner.planWithClaude(jpeg: jpeg, context: summary)
                     } catch {
-                        plan = Planner.planOnDevice(fallbackSnap)
+                        plan = Planner.planOnDevice(fallbackSnap, zoom: zNow, maxZoom: maxZ, night: dark, lensStops: stops)
                         plan.note = "Couldn't use Claude: \(error.localizedDescription). Showing on-device suggestions."
                     }
                 }
+                // Exact crops for portrait cuts, from the body pose at the moment of the snapshot.
+                Planner.resolve(&plan, person: fallbackSnap.person, zoom: zNow, maxZoom: maxZ, lensStops: stops)
                 let wait = 1.5 - Date().timeIntervalSince(started)
                 if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
                 guard !Task.isCancelled, self.mode == .scan else { return }
@@ -718,7 +739,9 @@ final class AppModel {
         var t: [UUID: UIImage] = [:]
         let f = FilterLibrary.byId(plan.filterId)
         for o in plan.options {
-            let c = o.crop
+            var c = o.crop
+            c.w = min(1, c.w); c.h = min(1, c.h)
+            c.x = min(1 - c.w, max(0, c.x)); c.y = min(1 - c.h, max(0, c.y))
             let rect = CGRect(x: c.x * Double(cg.width), y: c.y * Double(cg.height), width: c.w * Double(cg.width), height: c.h * Double(cg.height))
             if let piece = cg.cropping(to: rect) {
                 let img = FilterRenderer.shared.apply(f, to: CIImage(cgImage: piece), amount: plan.filterStrength, seed: 3)
@@ -731,16 +754,30 @@ final class AppModel {
         thumbs = t
     }
 
+    /// Zoom an option needs (absolute display zoom).
+    func optionZoom(_ o: ShotOption) -> Double {
+        min(Double(camera.maxDisplayZoom), max(1, snapToLens(snapZoom / max(0.05, o.crop.h))))
+    }
+
     func startGuide(_ option: ShotOption) {
         guard plan != nil else { return }
-        let crop = option.crop
+        // Plans are in the coordinates of the snapshot; convert if the zoom changed since.
+        let k = zoom / max(0.1, snapZoom)
+        let c0 = option.crop
+        let crop = NRect(x: 0.5 + (c0.x - 0.5) * k, y: 0.5 + (c0.y - 0.5) * k, w: c0.w * k, h: c0.h * k)
         var g = GuideState(option: option, crop: crop, snapZoom: snapZoom,
-                           targetZoom: snapToLens(min(Double(camera.maxDisplayZoom), max(1, snapZoom / crop.w))))
+                           targetZoom: min(Double(camera.maxDisplayZoom), max(1, snapToLens(zoom / max(0.05, crop.h)))))
+        g.cut = option.cut
+        g.place = option.place
+        g.baseZoom = zoom
+        g.cropH = crop.h
         if let s0 = snapSubject {
             g.subjectKind = s0.kind
-            let a = s0.anchor
-            if s0.head != nil { g.anchorRel = CGPoint(x: (a.x - s0.box.x) / max(0.01, s0.box.w), y: (a.y - s0.box.y) / max(0.01, s0.box.h)) }
-            g.target = CGPoint(x: (a.x - crop.x) / crop.w, y: (a.y - crop.y) / crop.h)
+            let a0 = s0.anchor
+            let a = CGPoint(x: 0.5 + (Double(a0.x) - 0.5) * k, y: 0.5 + (Double(a0.y) - 0.5) * k)
+            if s0.head != nil { g.anchorRel = CGPoint(x: (a0.x - s0.box.x) / max(0.01, s0.box.w), y: (a0.y - s0.box.y) / max(0.01, s0.box.h)) }
+            g.offset = CGPoint(x: Double(a.x) - crop.cx, y: Double(a.y) - crop.cy)
+            g.target = CGPoint(x: 0.5 + g.offset.x, y: 0.5 + g.offset.y)
             g.targetSize = (s0.kind == .person ? s0.box.h : max(s0.box.w, s0.box.h)) / crop.h
         } else {
             g.regionMode = true
@@ -756,8 +793,8 @@ final class AppModel {
         stopAutoShoot(resetCancel: true)
         startHaptics()
         let how = g.regionMode ? "Slowly turn the phone until the ring sits on the crosshair."
-            : "Keep the phone where it is and turn your wrist until the two rings meet."
-        show(toast: option.tip.isEmpty ? how : "\(option.tip) \(how)")
+            : "Keep the phone where it is and turn your wrist so the crosshair meets the coloured ring."
+        show(toast: option.tip.isEmpty ? how : "\(how) \(option.tip)")
     }
 
     /// Prefer real lens zooms (1×, 2×, telephoto) when the plan is close to one: sharper photos.
@@ -776,12 +813,12 @@ final class AppModel {
             gen.prepare()
             while !Task.isCancelled {
                 guard let self, self.mode == .guide else { return }
-                guard AppSettings.haptics, let g = self.guide, g.phase == .aim, !self.locked, g.moving != nil else {
+                guard AppSettings.haptics, let g = self.guide, g.phase == .aim, !g.regionMode, !self.locked, g.moving != nil else {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     continue
                 }
                 let d = g.distance
-                let far = min(1, max(0, (d - 0.07) / 0.35))
+                let far = min(1, max(0, (d - 0.07) / 0.6))
                 gen.impactOccurred(intensity: CGFloat(1 - far) * 0.6 + 0.35)
                 try? await Task.sleep(nanoseconds: UInt64((0.12 + far * 0.8) * 1_000_000_000))
             }
@@ -806,113 +843,152 @@ final class AppModel {
     private func guideTick(_ now: Date) {
         guard var g = guide else { return }
         if g.phase == .show {
-            if now.timeIntervalSince(g.started) > 1.1 {
+            if now.timeIntervalSince(g.started) > 0.9 {
                 g.phase = .aim
                 g.aimStarted = now
-                if !g.regionMode && !g.manualZoom {
-                    zoom = g.targetZoom
-                    camera.setZoom(CGFloat(g.targetZoom), ramp: true)
-                    g.zoomChangedAt = now
-                }
             }
             guide = g
             return
         }
-        if !locked && !g.hint2 && now.timeIntervalSince(g.aimStarted) > 5 {
+        if g.phase == .aim && !g.hint2 && now.timeIntervalSince(g.aimStarted) > 6 {
             g.hint2 = true
-            show(toast: "Now move the phone slowly so the two rings meet.")
+            show(toast: g.regionMode ? "Turn the phone slowly so the ring reaches the crosshair."
+                                     : "Turn your wrist slowly: move the crosshair on their face into the coloured ring.")
         }
+        let s = zoom / max(0.1, g.baseZoom)
         var d = 1.0
+        var fresh = false
         if g.regionMode {
             if g.zoomedIn {
                 d = 0
+                fresh = true
             } else if let r = g.tracked {
                 let m = markerFilter.filter(CGPoint(x: r.cx, y: r.cy), now)
                 g.moving = m
                 g.lastSeen = now
+                fresh = true
                 d = hypot(m.x - 0.5, (m.y - 0.5) * 4 / 3)
-                if d < 0.06 {
+                if d < 0.05 && g.phase == .aim {
                     g.zoomedIn = true
                     track(nil)
                     let z = snapToLens(min(Double(camera.maxDisplayZoom), max(1, zoom / max(r.w * AppSettings.framingRoom, 1 / AppSettings.maxComposeZoom))))
                     zoom = z
-                    camera.setZoom(CGFloat(z), ramp: true)
+                    camera.setZoom(CGFloat(z), ramp: true, rate: 3)
                     g.zoomChangedAt = now
                 }
             } else {
                 g.moving = nil
                 markerFilter.reset()
             }
-        } else if let sub = coachSubject, sub.kind == g.subjectKind {
-            var a = CGPoint(x: sub.box.cx, y: sub.box.cy)
-            if let rel = g.anchorRel { a = sub.head ?? CGPoint(x: sub.box.x + rel.x * sub.box.w, y: sub.box.y + rel.y * sub.box.h) }
-            // Smooth the marker. A one-frame leap (another person, a bad pose) is ignored for up to
-            // two frames; a real move is followed. Jitter at rest is filtered out by the One Euro filter.
-            if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.8 {
-                if hypot(a.x - m.x, a.y - m.y) > 0.22 && outlierFrames < 2 {
-                    outlierFrames += 1
-                    a = m
+        } else {
+            if let sub = coachSubject, sub.kind == g.subjectKind {
+                var a = CGPoint(x: sub.box.cx, y: sub.box.cy)
+                if let rel = g.anchorRel { a = sub.head ?? CGPoint(x: sub.box.x + rel.x * sub.box.w, y: sub.box.y + rel.y * sub.box.h) }
+                // Smooth the marker; ignore one- or two-frame leaps (another person, a bad pose).
+                if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.8 {
+                    if hypot(a.x - m.x, a.y - m.y) > 0.22 && outlierFrames < 2 {
+                        outlierFrames += 1
+                        a = m
+                    } else {
+                        if outlierFrames > 0 && hypot(a.x - m.x, a.y - m.y) > 0.22 { markerFilter.reset() }
+                        outlierFrames = 0
+                        a = markerFilter.filter(a, now)
+                    }
                 } else {
-                    if outlierFrames > 0 && hypot(a.x - m.x, a.y - m.y) > 0.22 { markerFilter.reset() }
+                    markerFilter.reset()
                     outlierFrames = 0
                     a = markerFilter.filter(a, now)
                 }
-            } else {
-                markerFilter.reset()
-                outlierFrames = 0
-                a = markerFilter.filter(a, now)
-            }
-            g.moving = a
-            g.lastSeen = now
-            d = hypot(a.x - g.target.x, (a.y - g.target.y) * 4 / 3)
-            let size = sub.kind == .person ? sub.box.h : max(sub.box.w, sub.box.h)
-            let clipped = sub.box.y < 0.01 || sub.box.y + sub.box.h > 0.99 || sub.box.x < 0.01 || sub.box.x + sub.box.w > 0.99
-            if !g.manualZoom, !locked, now.timeIntervalSince(g.aimStarted) > 0.9, now.timeIntervalSince(g.lastZoomFix) > 0.7, size > 0.02 {
-                let ratio = g.targetSize / size
-                var z = zoom
-                if clipped && ratio < 1 { z = zoom * 0.92 }                 // subject cut off: back out
-                else if abs(ratio - 1) > 0.12 { z = zoom * pow(ratio, 0.5) }
-                z = min(g.targetZoom * 1.1, max(max(1, g.targetZoom * 0.75), z))
-                if abs(z - zoom) > 0.03 {
-                    zoom = z
-                    camera.setZoom(CGFloat(z), ramp: true)
-                    g.lastZoomFix = now
-                    g.zoomChangedAt = now
+                g.moving = a
+                g.lastSeen = now
+                fresh = true
+                // While aiming, keep the portrait framing exact as people shift or you step: recompute it
+                // from the live pose (smoothed so the ring doesn't wander).
+                if g.phase == .aim, let cut = g.cut, sub.kind == .person, let p = coachPerson, let l = p.lines, let head = p.head {
+                    let f = FramingEngine.portrait(l, head: head, cut: cut, place: g.place ?? .center, zoom: zoom,
+                                                   maxZoom: min(AppSettings.maxComposeZoom, Double(camera.maxDisplayZoom)), lensStops: zoomChips)
+                    let k = 0.12
+                    g.offset = CGPoint(x: g.offset.x + (f.offset.x / s - g.offset.x) * k, y: g.offset.y + (f.offset.y / s - g.offset.y) * k)
+                    g.cropH += (f.crop.h / s - g.cropH) * k
+                    g.targetZoom = min(Double(camera.maxDisplayZoom), max(1, snapToLens(g.baseZoom / max(0.05, g.cropH))))
                 }
+                // Expose and focus for the face, like tapping on it.
+                if now.timeIntervalSince(g.lastPOI) > 0.6, g.poi.map({ hypot($0.x - a.x, $0.y - a.y) > 0.04 }) ?? true {
+                    g.lastPOI = now
+                    g.poi = a
+                    camera.setPointOfInterest(a, mirrored: position == .front)
+                }
+            } else if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.6 {
+                _ = m   // brief detection gap: keep the last position instead of flickering
+            } else {
+                g.moving = nil
             }
-        } else if let m = g.moving, now.timeIntervalSince(g.lastSeen) < 0.6 {
-            // brief detection gap: keep the last position instead of flickering
-            d = hypot(m.x - g.target.x, (m.y - g.target.y) * 4 / 3)
-        } else {
-            g.moving = nil
+            g.target = CGPoint(x: 0.5 + g.offset.x * s, y: 0.5 + g.offset.y * s)
+            if let m = g.moving {
+                // Distance in units of the final photo's height.
+                d = hypot(m.x - g.target.x, (m.y - g.target.y) * 4 / 3) / max(0.05, g.cropH * s)
+            }
         }
         g.distance = d
-        guide = g
         let zooming = now.timeIntervalSince(g.zoomChangedAt) < 0.6
-        let fresh = (g.regionMode && g.zoomedIn) || now.timeIntervalSince(g.lastSeen) < 0.3
-        if zooming {
-            unlockSince = nil
-            lockCandidateSince = nil
-        } else if !locked && d < 0.07 && fresh {
-            unlockSince = nil
-            if lockCandidateSince == nil { lockCandidateSince = now }
-            if let t = lockCandidateSince, now.timeIntervalSince(t) >= 0.3 {
+        switch g.phase {
+        case .show:
+            break
+        case .aim:
+            if g.regionMode {
+                if g.zoomedIn && !zooming { g.phase = .locked; guide = g; lockIn(); return }
+            } else if !zooming && fresh && d < 0.07 {
+                if lockCandidateSince == nil { lockCandidateSince = now }
+                if let t = lockCandidateSince, now.timeIntervalSince(t) >= 0.3 {
+                    lockCandidateSince = nil
+                    // Rings met: zoom in so the planned frame fills the screen.
+                    g.phase = .zoomIn
+                    g.zoomInStarted = now
+                    g.zoomChangedAt = now
+                    if AppSettings.haptics { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+                    if abs(g.targetZoom - zoom) > 0.02 {
+                        zoom = g.targetZoom
+                        camera.setZoom(CGFloat(g.targetZoom), ramp: true, rate: 3)
+                    }
+                }
+            } else {
                 lockCandidateSince = nil
-                lockIn()
             }
-        } else if !locked {
-            lockCandidateSince = nil
             unlockSince = nil
-        } else if locked && d > 0.18 && !(g.regionMode && g.zoomedIn) {
-            if unlockSince == nil { unlockSince = now }
-            if let t = unlockSince, now.timeIntervalSince(t) > 0.8 { unlockSince = nil; unlock() }
-        } else {
-            unlockSince = nil
+        case .zoomIn:
+            if now.timeIntervalSince(g.zoomInStarted) > 0.8 {
+                g.phase = .locked
+                guide = g
+                lockIn()
+                return
+            }
+        case .locked:
+            if !g.regionMode && !zooming && d > 0.2 {
+                if unlockSince == nil { unlockSince = now }
+                if let t = unlockSince, now.timeIntervalSince(t) > 0.8 { unlockSince = nil; guide = g; unlock(); return }
+            } else {
+                unlockSince = nil
+            }
         }
+        guide = g
+    }
+
+    /// Shift needed so the head lands exactly on its planned spot: a small extra crop of the photo
+    /// (at most 16%), the "perfect framing" finish. nil when it's already right or too far off.
+    private func correctionCrop() -> NRect? {
+        guard mode == .guide, locked, position == .back, let g = guide, !g.regionMode, let a = g.moving else { return nil }
+        let s = zoom / max(0.1, g.baseZoom)
+        let t = CGPoint(x: 0.5 + g.offset.x * s, y: 0.5 + g.offset.y * s)
+        guard t.x > 0.05, t.x < 0.95, t.y > 0.05, t.y < 0.95 else { return nil }
+        let ax = Double(a.x), ay = Double(a.y), tx = Double(t.x), ty = Double(t.y)
+        guard abs(ax - tx) > 0.006 || abs(ay - ty) > 0.006 else { return nil }
+        let k = min(1, ax / tx, (1 - ax) / (1 - tx), ay / ty, (1 - ay) / (1 - ty))
+        guard k >= 0.84, k < 0.995 else { return nil }
+        return NRect(x: ax - tx * k, y: ay - ty * k, w: k, h: k)
     }
 
     var tiltHint: String {
-        guard mode == .guide, !locked, let o = guide?.option, hasMotion else { return "" }
+        guard mode == .guide, !locked, guide?.phase == .aim, let o = guide?.option, hasMotion else { return "" }
         if o.cameraHeight == "overhead" || o.shot == "overhead" { return pitch > -65 ? "Point straight down over it" : "" }
         if o.tilt == "up" && pitch < 4 { return "Tilt the phone up a little" }
         if o.tilt == "down" && pitch > -4 { return "Tilt the phone down a little" }
@@ -951,7 +1027,17 @@ final class AppModel {
     private func unlock() {
         locked = false
         stopAutoShoot(resetCancel: true)
-        if mode == .guide { show(toast: "Lost the framing. Find the ring again.") }
+        guard mode == .guide, var g = guide else { return }
+        if !g.regionMode {
+            g.phase = .aim
+            g.aimStarted = Date()
+            g.zoomChangedAt = Date()
+            guide = g
+            markerFilter.reset()
+            lockCandidateSince = nil
+            if abs(zoom - g.baseZoom) > 0.02 { zoom = g.baseZoom; camera.setZoom(CGFloat(g.baseZoom), ramp: true, rate: 3) }
+        }
+        show(toast: "Lost the framing. Line the crosshair up with the ring again.")
     }
 
     func switchComposition() {
@@ -1019,7 +1105,7 @@ final class AppModel {
     }
 
     private func autoShotReady(_ now: Date) -> Bool {
-        guard let g = guide, g.phase == .aim else { return false }
+        guard let g = guide, g.phase == .locked else { return false }
         guard !saving, !steadying, editor == nil, !showSettings, !showAlbum, shotPreview == nil else { return false }
         guard now.timeIntervalSince(g.zoomChangedAt) > 0.6 else { return false }
         if hasMotion && rotRate > 0.6 { return false }                 // phone still swinging
@@ -1087,6 +1173,8 @@ final class AppModel {
         let auto = autoFilter && !(mode == .guide && locked)
         let planCopy = plan
         let wasCoaching = mode == .guide || mode == .options
+        let fixCrop = correctionCrop()
+        let lift = night && !flashWillFire && (portraitNow || chosen == .person)
         camera.capture(flash: effectiveFlash) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -1102,7 +1190,7 @@ final class AppModel {
                 }
                 let retouch = AppSettings.retouchNew
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: nil, retouch: retouch)
+                    let out = PhotoPipeline.process(data: data, filterId: fid, amount: amt, crop: fixCrop, retouch: retouch, nightLift: lift && !shot.flashFired)
                     DispatchQueue.main.async {
                         Task { @MainActor in
                             do {
@@ -1111,9 +1199,9 @@ final class AppModel {
                                                                  original: (fid == "original" || AppSettings.keepOriginal) ? data : nil)
                                 }
                                 self.lastThumb = out.thumb
-                                let item = AlbumStore.shared.add(original: data, thumb: out.thumb, filterId: fid, amount: amt, why: why, retouch: retouch, source: "camera")
+                                let item = AlbumStore.shared.add(original: data, thumb: out.thumb, filterId: fid, amount: amt, crop: fixCrop ?? .full, why: why, retouch: retouch, source: "camera")
                                 self.albumVersion += 1
-                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, plan: planCopy, why: why, retouch: retouch, albumId: item.id)
+                                self.lastShot = EditorSession(data: data, source: .capture, filterId: fid, amount: amt, crop: fixCrop ?? .full, plan: planCopy, why: why, retouch: retouch, albumId: item.id)
                                 if let pv = out.preview {
                                     self.shotPreview = pv
                                     Task { @MainActor [weak self] in
@@ -1152,7 +1240,7 @@ final class AppModel {
 enum PhotoPipeline {
     struct Output { var data: Data?; var thumb: UIImage?; var preview: UIImage? }
 
-    static func process(data: Data, filterId: String, amount: Double, crop: NRect?, retouch: Bool = false) -> Output {
+    static func process(data: Data, filterId: String, amount: Double, crop: NRect?, retouch: Bool = false, nightLift: Bool = false) -> Output {
         let r = FilterRenderer.shared
         guard var img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return Output() }
         var meta: [String: Any] = [:]
@@ -1164,6 +1252,7 @@ enum PhotoPipeline {
             let rect = CGRect(x: c.x * w, y: (1 - c.y - c.h) * h, width: c.w * w, height: c.h * h).integral
             img = img.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
         }
+        if nightLift || filterId == "night_natural" { img = r.nightLift(img) }
         if retouch { img = r.retouch(img) }
         var out = r.apply(FilterLibrary.byId(filterId), to: img, amount: amount, seed: 7)
         if AppSettings.watermark { out = r.watermark(out) }

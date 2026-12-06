@@ -184,11 +184,31 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return 2 * atan(tan(fov0 / 2) / Double(d.videoZoomFactor)) * 180 / .pi
     }
 
-    func setZoom(_ display: CGFloat, ramp: Bool) {
+    func setZoom(_ display: CGFloat, ramp: Bool, rate: Float = 8) {
         sessionQueue.async {
             guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             let f = max(d.minAvailableVideoZoomFactor, min(display * self.zoomBase, min(d.maxAvailableVideoZoomFactor, self.zoomBase * 15)))
-            if ramp { d.ramp(toVideoZoomFactor: f, withRate: 8) } else { d.cancelVideoZoomRamp(); d.videoZoomFactor = f }
+            if ramp { d.ramp(toVideoZoomFactor: f, withRate: rate) } else { d.cancelVideoZoomRamp(); d.videoZoomFactor = f }
+            d.unlockForConfiguration()
+        }
+    }
+
+    /// Focus and expose for a point in the portrait preview (0...1, origin top-left), like tapping
+    /// on the subject. nil returns to the centre.
+    func setPointOfInterest(_ p: CGPoint?, mirrored: Bool) {
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            let q = p ?? CGPoint(x: 0.5, y: 0.5)
+            // Sensor coordinates are landscape: x runs down the portrait screen, y runs right-to-left.
+            let dp = CGPoint(x: min(1, max(0, q.y)), y: min(1, max(0, mirrored ? q.x : 1 - q.x)))
+            if d.isFocusPointOfInterestSupported && d.isFocusModeSupported(.continuousAutoFocus) {
+                d.focusPointOfInterest = dp
+                d.focusMode = .continuousAutoFocus
+            }
+            if d.isExposurePointOfInterestSupported && d.isExposureModeSupported(.continuousAutoExposure) {
+                d.exposurePointOfInterest = dp
+                d.exposureMode = .continuousAutoExposure
+            }
             d.unlockForConfiguration()
         }
     }
