@@ -1426,6 +1426,11 @@ enum PhotoPipeline {
         return Output(data: encoded, thumb: thumb, preview: preview, before: before, labels: enhanced.1)
     }
 
+    enum SaveError: LocalizedError {
+        case denied
+        var errorDescription: String? { "Photos access is off" }
+    }
+
     static func save(edited: Data?, original: Data?) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { throw SaveError.denied }
