@@ -263,7 +263,9 @@ final class PipelineTests: XCTestCase {
 
     private func samplePhoto() -> Data {
         let size = CGSize(width: 600, height: 800)
-        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             UIColor(red: 0.85, green: 0.9, blue: 1, alpha: 1).setFill(); ctx.fill(CGRect(origin: .zero, size: size))
             UIColor(red: 0.35, green: 0.28, blue: 0.25, alpha: 1).setFill()
             ctx.cgContext.fillEllipse(in: CGRect(x: 240, y: 160, width: 120, height: 150))
